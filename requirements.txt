@@ -17,10 +17,7 @@ ddddocr
 
 # Excel file preview
 xlrd
-
-# CAPTCHA model training
-torch
-torchvision
+openpyxl
 
 # Loads database settings from a local .env file
 python-dotenv

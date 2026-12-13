@@ -19,12 +19,8 @@ PostgreSQL must be running and the database named in `.env` must exist. The app 
 
 | File | Purpose |
 | --- | --- |
-| `str.py` | Main app: dashboard, database, scraper, downloads, duplicate checks |
-| `harvester.py` | Collects CAPTCHA samples for training |
-| `label_captchas.py` | Streamlit tool to label collected CAPTCHAs |
-| `cleanup.py` | Cleans up the CAPTCHA dataset |
-| `generate_dataset.py` | Generates synthetic CAPTCHA images |
-| `train_captcha_model.py` | Trains the CAPTCHA model and exports ONNX |
-| `captcha_training_guide.md` | Notes on the CAPTCHA training workflow |
+| `str.py` | The whole app: dashboard, database, scraper, downloads, duplicate checks |
+| `requirements.txt` | Python packages |
+| `.env.example` | Template for your local `.env` database settings |
 
-`tender_downloads/`, `captcha_dataset/` and model files (`*.pth`, `*.onnx`) are created locally and are not stored in git.
+Downloaded documents go in `tender_downloads/`, which is created locally and not stored in git.
