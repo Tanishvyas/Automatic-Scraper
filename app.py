@@ -1,4 +1,4 @@
-"""Entry point: ``streamlit run str.py``.
+"""Entry point: ``streamlit run app.py``.
 
 The app itself lives in the ``tender_scraper`` package. Streamlit reruns this
 file on every interaction, and each rerun renders the page through ``main()``.

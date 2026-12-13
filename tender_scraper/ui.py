@@ -334,7 +334,7 @@ def schedule_refresh(controller):
 
 
 def main():
-    """Render the whole app. Called on every Streamlit rerun from str.py."""
+    """Render the whole app. Called on every Streamlit rerun from app.py."""
     auto_removed = run_startup_tasks()
     controller = get_controller()
 
