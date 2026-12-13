@@ -10,7 +10,7 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 playwright install chromium
 cp .env.example .env             # then put your PostgreSQL settings in .env
-streamlit run str.py
+streamlit run app.py
 ```
 
 PostgreSQL must be running and the database named in `.env` must exist. The app creates its tables on start. `pytesseract` also needs the Tesseract program installed on your system.
@@ -19,7 +19,7 @@ PostgreSQL must be running and the database named in `.env` must exist. The app 
 
 | File | Purpose |
 | --- | --- |
-| `str.py` | Entry point for `streamlit run str.py` |
+| `app.py` | Entry point for `streamlit run app.py` |
 | `tender_scraper/config.py` | Settings from `.env` (database, download folder, file server port) |
 | `tender_scraper/ui.py` | Streamlit dashboard: sidebar controls, tender table, deletion tools |
 | `tender_scraper/controller.py` | Background scraper thread, Start/Stop and automatic checks |

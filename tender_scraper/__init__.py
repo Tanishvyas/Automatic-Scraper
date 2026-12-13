@@ -1,4 +1,4 @@
 """Tender scraper and Streamlit dashboard.
 
-Run the app with ``streamlit run str.py`` from the repository root.
+Run the app with ``streamlit run app.py`` from the repository root.
 """
