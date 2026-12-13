@@ -1,0 +1,26 @@
+# Streamlit dashboard
+streamlit
+pandas
+numpy
+
+# PostgreSQL database
+psycopg2-binary
+SQLAlchemy
+
+# Browser automation
+playwright
+
+# Image processing and CAPTCHA recognition
+Pillow
+pytesseract
+ddddocr
+
+# Excel file preview
+xlrd
+
+# CAPTCHA model training
+torch
+torchvision
+
+# Loads database settings from a local .env file
+python-dotenv

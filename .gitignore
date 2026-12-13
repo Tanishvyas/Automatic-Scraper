@@ -1,0 +1,32 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Scraped output and collected data
+tender_downloads/
+captcha_dataset/
+*.log
+
+# Model artifacts (regenerate with train_captcha_model.py)
+*.pth
+*.onnx
+*.onnx.data
+
+# Fonts (proprietary, not redistributed)
+*.ttf
+
+# OS and editor files
+.DS_Store
+__MACOSX/
+.Rhistory
+.idea/
+.vscode/
+.streamlit/secrets.toml
