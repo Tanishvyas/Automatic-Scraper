@@ -22,9 +22,12 @@ openpyxl
 # Loads database settings from a local .env file
 python-dotenv
 
-# AI categorization (Claude, optional: needs ANTHROPIC_API_KEY)
-anthropic>=2.20
+# AI categories and document facts (set GEMINI_API_KEY and/or GROQ_API_KEY)
+google-genai
+groq
 pydantic
+# Optional: Claude as another provider
+anthropic>=2.20
 
 # Reads text from tender PDFs for document facts
 pypdf
