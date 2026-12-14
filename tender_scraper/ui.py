@@ -17,7 +17,7 @@ from .db import (
 )
 from .downloads import migrate_extract_existing, reconcile_existing_downloads
 from .duplicates import find_tender_duplicate_candidates
-from . import enrich, portal, sectors, semantic
+from . import alerts, enrich, facts, portal, sectors, semantic
 from .search import CLOSING_WINDOWS, EMD_BANDS, filter_tenders
 from .expiry import cleanup_expired_tenders
 from .file_server import start_file_server
@@ -185,6 +185,25 @@ def render_ai_controls():
         for message in messages:
             if "failed" in message or "stopped" in message or "off" in message:
                 st.warning(message.strip())
+    if llm_on:
+        st.caption(
+            f"Document facts: Claude reads up to {facts.FACTS_PER_RUN} downloaded tenders after each scan."
+        )
+        if st.button("Read document facts now", width="stretch", key="ai_facts_now"):
+            with st.spinner("Reading tender documents with Claude..."):
+                messages = []
+                counts = facts.refresh_facts(messages.append)
+            st.success(
+                f"Read facts for {counts['read']} tender(s)"
+                + (f"; {counts['no_text']} scanned PDFs had no text" if counts["no_text"] else "")
+                + (f"; {counts['failed']} failed" if counts["failed"] else "") + "."
+            )
+            for message in messages[:5]:
+                st.warning(message.strip())
+        if st.button("Retry tenders whose facts failed", width="stretch", key="ai_facts_retry"):
+            st.info(f"{facts.reset_facts('failed')} tender(s) will be read again.")
+    else:
+        st.caption("Document facts: off (needs ANTHROPIC_API_KEY or `ant auth login`).")
     if llm_on and st.button("Re-check local categories with Claude", width="stretch", key="ai_relabel"):
         with st.spinner("Asking Claude to categorize tenders that were labelled locally..."):
             enrich.reset_sectors("rules")
@@ -213,6 +232,116 @@ def load_tenders():
     return df
 
 
+def render_save_search(query, filters, df):
+    """Form that saves the current search box and filters."""
+    name = st.text_input("Name", value=(query or "").strip()[:60], key="save_search_name")
+    email = st.text_input(
+        "Email new matches to (optional)", key="save_search_email",
+        help="Needs SMTP settings in .env (see .env.example). Leave empty to see new matches here only.",
+    )
+    if email and not alerts.smtp_configured():
+        st.caption("SMTP isn't set up yet, so new matches will only show on the dashboard for now.")
+    if st.button("Save", type="primary", key="save_search_button", disabled=not (name or query)):
+        try:
+            alerts.create_saved_search(name, query, filters, email, df=df)
+            st.success("Saved. Tenders found from now on that match it will be flagged.")
+        except Exception as exc:
+            st.error(f"Could not save the search: {exc}")
+
+
+def render_saved_searches():
+    """Saved searches with their new matches."""
+    try:
+        saved = alerts.list_saved_searches()
+    except Exception:
+        return
+    if not saved:
+        return
+    total_new = sum(int(s["new_matches"] or 0) for s in saved)
+    label = f" Saved searches ({total_new} new match{'es' if total_new != 1 else ''})"
+    with st.expander(label, expanded=total_new > 0):
+        for item in saved:
+            new = int(item["new_matches"] or 0)
+            head, act1, act2 = st.columns([4, 1, 1])
+            detail = f"“{item['query']}”" if item["query"] else "filters only"
+            head.markdown(
+                f"**{item['name']}** · {detail} · **{new} new**"
+                + (f" · emails {item['email']}" if item.get("email") else "")
+            )
+            if new and act1.button("Mark seen", key=f"seen_{item['id']}"):
+                alerts.mark_seen(item["id"])
+                st.rerun()
+            if act2.button("Delete", key=f"del_search_{item['id']}"):
+                alerts.delete_saved_search(item["id"])
+                st.rerun()
+            if new:
+                st.dataframe(
+                    alerts.new_matches(item["id"]), width="stretch", hide_index=True,
+                    column_config={
+                        "closes_at": st.column_config.DatetimeColumn("Closes", format="YYYY-MM-DD HH:mm"),
+                        "facts_summary": st.column_config.TextColumn("Key facts", width="large"),
+                        "pdf_url": st.column_config.LinkColumn("PDFs", display_text=" Open"),
+                        "matched_at": st.column_config.DatetimeColumn("Found", format="YYYY-MM-DD HH:mm"),
+                    },
+                )
+
+
+def _as_facts(value):
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            import json
+            return json.loads(value)
+        except ValueError:
+            return {}
+    return {}
+
+
+def render_tender_facts(filtered_df):
+    """Full document facts for one tender from the current results."""
+    if "facts" not in filtered_df.columns:
+        return
+    with_facts = filtered_df[filtered_df["facts"].notna()]
+    with st.expander(f" Tender facts from documents ({len(with_facts)} in these results)"):
+        if with_facts.empty:
+            st.info("No facts read yet for these tenders. They are read after documents download "
+                    "(needs a Claude credential).")
+            return
+        options = {
+            f"{row['tender_id']} — {str(row.get('title') or '')[:90]}": idx
+            for idx, row in with_facts.iterrows()
+        }
+        choice = st.selectbox("Tender", list(options), key="facts_tender")
+        row = with_facts.loc[options[choice]]
+        f = _as_facts(row["facts"])
+        st.markdown(f.get("summary") or "")
+        left, right = st.columns(2)
+        for column, fields in (
+            (left, [("Minimum turnover", "min_annual_turnover"),
+                    ("Similar work experience", "similar_work_experience"),
+                    ("Completion period", "completion_period"),
+                    ("Location", "work_location"),
+                    ("EMD exemption", "emd_exemption")]),
+            (right, [("Performance security", "performance_security"),
+                     ("Payment terms", "payment_terms"),
+                     ("Pre-bid meeting", "pre_bid_meeting"),
+                     ("Bid validity", "bid_validity"),
+                     ("Contact", "contact")]),
+        ):
+            for label, key in fields:
+                if f.get(key):
+                    column.markdown(f"**{label}:** {f[key]}")
+        if f.get("joint_venture_allowed") is not None:
+            st.markdown(f"**Joint ventures allowed:** {'Yes' if f['joint_venture_allowed'] else 'No'}")
+        for label, key in (("Scope", "scope_items"), ("Other eligibility", "other_eligibility"),
+                           ("Documents to submit", "required_documents"),
+                           ("Watch out for", "notable_conditions")):
+            if f.get(key):
+                st.markdown(f"**{label}**\n" + "\n".join(f"- {item}" for item in f[key]))
+        st.caption("Read by Claude from the downloaded documents. Check the documents before bidding.")
+
+
 def render_dashboard(df):
     """Metrics, search, tender table, duplicate checks and deletion tools."""
     if not df.empty:
@@ -232,6 +361,8 @@ def render_dashboard(df):
         except Exception:
             recent_new_count = 0
         col5.metric("New in Last 24h", int(recent_new_count))
+
+        render_saved_searches()
 
         st.markdown("---")
 
@@ -262,6 +393,22 @@ def render_dashboard(df):
         closing = f4.selectbox(" Closing", list(CLOSING_WINDOWS))
         emd_band = f5.selectbox(" EMD", list(EMD_BANDS))
 
+        g1, g2, g3 = st.columns([1, 1, 2])
+        my_turnover_lakh = g1.number_input(
+            " My annual turnover (₹ lakh)", min_value=0.0, value=0.0, step=10.0,
+            help="Hide tenders whose documents ask for a higher average turnover. 0 = don't filter.",
+        )
+        max_months = g2.number_input(
+            " Finish within (months)", min_value=0, value=0, step=1,
+            help="Hide tenders with a longer completion period. 0 = don't filter.",
+        )
+        if "facts_status" in df.columns:
+            read = int((df["facts_status"] == "done").sum())
+            g3.caption(
+                f"Turnover and completion come from the tender documents ({read} of {len(df)} read so far). "
+                "Tenders whose documents haven't been read are always shown."
+            )
+
         strictness = 0.55
         if smart and search_query:
             strictness = st.slider(
@@ -276,14 +423,23 @@ def render_dashboard(df):
             except Exception as exc:
                 st.warning(f"Smart search unavailable, using exact words: {exc}")
 
+        current_filters = {
+            "smart": bool(smart), "org": selected_org, "sector_choice": list(selected_sectors),
+            "portal_category": selected_category, "closing": closing, "emd_band": emd_band,
+            "strictness": float(strictness),
+            "my_turnover": my_turnover_lakh * 100_000 or None,
+            "max_months": max_months or None,
+        }
         filtered_df = filter_tenders(
-            df, search_query, smart, selected_org, selected_sectors, selected_category,
-            closing, emd_band, strictness, query_embedding,
+            df, search_query, query_embedding=query_embedding, **current_filters,
         )
-        st.caption(f"Showing {len(filtered_df)} of {len(df)} tenders.")
+        count_col, save_col = st.columns([4, 1])
+        count_col.caption(f"Showing {len(filtered_df)} of {len(df)} tenders.")
+        with save_col.popover("Save this search", width="stretch"):
+            render_save_search(search_query, current_filters, df)
 
         display_columns = [c for c in [
-            "match_score", "tender_id", "title", "sector", "organisation_chain",
+            "match_score", "tender_id", "title", "sector", "facts_summary", "organisation_chain",
             "emd_value", "tender_value", "closes_at", "tender_category", "product_category",
             "location", "tender_type", "reference_number",
             "published_date", "first_seen_at", "download_status", "pdf_url"
@@ -296,6 +452,7 @@ def render_dashboard(df):
             column_config={
                 "match_score": st.column_config.NumberColumn("Match", format="%.2f"),
                 "sector": "Sector",
+                "facts_summary": st.column_config.TextColumn("Key facts", width="large"),
                 "emd_value": st.column_config.NumberColumn("EMD (₹)", format="%,.0f"),
                 "closes_at": st.column_config.DatetimeColumn("Closes", format="YYYY-MM-DD HH:mm"),
                 "tender_category": "Portal Category",
@@ -315,6 +472,8 @@ def render_dashboard(df):
                 "pdf_url": st.column_config.LinkColumn("PDFs", display_text=" Open"),
             },
         )
+
+        render_tender_facts(filtered_df)
 
         if "sector" in df.columns and df["sector"].notna().any():
             with st.expander(" Tenders by sector"):
