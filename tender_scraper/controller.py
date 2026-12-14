@@ -7,11 +7,11 @@ import threading
 import collections
 from datetime import datetime
 
-import streamlit as st
 
 from .db import finish_scrape_run, init_db, start_scrape_run
 from .enrich import run_enrichment
 from .scraper import run_scraper
+from .once import run_once
 
 # What to scan (portals, tender types, categories, product categories). Saved
 # next to the app so automatic scans keep the same choices after a restart.
@@ -209,6 +209,6 @@ class ScraperController:
             self._scheduler_wakeup.set()
 
 
-@st.cache_resource
+@run_once
 def get_controller():
     return ScraperController()

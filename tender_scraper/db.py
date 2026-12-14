@@ -3,11 +3,11 @@
 import os
 import urllib.parse
 
-import streamlit as st
 import pandas as pd
 import psycopg2
 
 from .config import DB_CONFIG
+from .once import run_once
 
 # --------------------------------------------------------------------------- #
 # Database
@@ -31,7 +31,7 @@ def normalize_source_url(value):
         return str(value).strip()
 
 
-@st.cache_resource
+@run_once
 def init_db():
     """Create/migrate schema once per process; preserve existing tender data."""
     conn = psycopg2.connect(**DB_CONFIG)
