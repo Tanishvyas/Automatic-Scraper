@@ -15,7 +15,7 @@ from PIL import Image
 # --------------------------------------------------------------------------- #
 SEL_CAPTCHA_IMG = (
     "#captchaImage, img#captchaImage, img[src*='captcha'], img[src*='Captcha'], "
-    "img[id*='aptcha'], img[name*='aptcha']"
+    "img[id*='aptcha'], img[name*='aptcha'], img[alt*='aptcha' i]"
 )
 SEL_CAPTCHA_INPUT = (
     "#captchaText, input[id*='aptcha'], input[name*='aptcha'], "
@@ -25,10 +25,14 @@ SEL_CAPTCHA_SUBMIT = (
     # Match "Submit" specifically — NOT the adjacent "Cancel" button, so we never
     # use a bare input[type='submit'] (which would also match Cancel).
     "#Submit, input[value='Submit' i], input[name='Submit' i], "
-    "button:has-text('Submit'), a:has-text('Submit')"
+    "button:has-text('Submit'), a:has-text('Submit'), "
+    # New (Dec 2026) portal dialogs use plain Vuetify buttons.
+    "button:text-is('Download'), button:text-is('Verify'), button:text-is('OK')"
 )
 # The "Refresh" button (id="captcha") swaps in a new captcha image.
-SEL_CAPTCHA_REFRESH = "#captcha, button:has-text('Refresh')"
+# On the new portal the refresh control is an image and "#captcha" is the
+# text box itself, so the image selector comes first and inputs are excluded.
+SEL_CAPTCHA_REFRESH = "img[src*='refresh'], #captcha:not(input), button:has-text('Refresh')"
 
 
 def _vis(page, selector):
@@ -322,13 +326,33 @@ def _tesseract_ok():
     return ok
 
 
-def _captcha_scope(page):
-    """Find the page/frame that actually contains a visible captcha image.
+# Open popups (Vuetify overlays / dialogs). On the new portal a CAPTCHA can
+# be in a popup while the search form's own CAPTCHA is still on the page,
+# and both inputs have id="captcha", so the popup must win.
+SEL_CAPTCHA_DIALOG = ".v-overlay--active .v-card, .v-overlay--active [role='dialog'], [role='dialog']"
 
-    The captcha sometimes lives in a child frame, so we search the main frame
-    and every sub-frame. Returns the Frame to operate in, or None if there is
+
+def _captcha_dialog(page):
+    """The visible popup holding a CAPTCHA, as a locator, or None."""
+    try:
+        dialogs = page.locator(SEL_CAPTCHA_DIALOG).filter(has=page.locator(SEL_CAPTCHA_IMG))
+        for i in range(dialogs.count() - 1, -1, -1):
+            dialog = dialogs.nth(i)
+            if dialog.is_visible():
+                return dialog
+    except Exception:
+        pass
+    return None
+
+
+def _captcha_scope(page):
+    """Find where the visible captcha lives: a popup first, then the page or
+    any child frame. Returns a locator/frame to work in, or None if there is
     no captcha right now.
     """
+    dialog = _captcha_dialog(page)
+    if dialog is not None:
+        return dialog
     for frame in [page] + list(page.frames):
         try:
             loc = frame.locator(SEL_CAPTCHA_IMG).first
@@ -380,6 +404,51 @@ def _fill_captcha(field, value, logger):
         except Exception as e:
             logger(f"      fill strategy '{strat}' failed: {e}")
             continue
+    return False
+
+
+def _captcha_src(scope):
+    try:
+        return scope.locator(SEL_CAPTCHA_IMG).first.get_attribute("src", timeout=1000) or ""
+    except Exception:
+        return ""
+
+
+def close_captcha_dialog(page):
+    """Close an open CAPTCHA popup with its close (X) button, else Escape."""
+    dialog = _captcha_dialog(page)
+    if dialog is None:
+        return True
+    try:
+        buttons = dialog.locator("button").filter(has_not_text=re.compile(r"\S"))
+        if buttons.count():
+            buttons.first.click(timeout=3000)
+        else:
+            page.keyboard.press("Escape")
+    except Exception:
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+    page.wait_for_timeout(700)
+    return _captcha_dialog(page) is None
+
+
+def _new_captcha(scope, page, old_src, logger):
+    """Make sure a fresh CAPTCHA image is showing after a wrong answer.
+
+    The portal does not always change the image after a wrong answer, and
+    reading the same image again gives the same wrong text. Returns False if
+    no new image could be loaded.
+    """
+    if _captcha_src(scope) not in ("", old_src):
+        return True
+    _refresh_captcha(scope, page)
+    for _ in range(6):
+        if _captcha_src(scope) not in ("", old_src):
+            return True
+        page.wait_for_timeout(500)
+    logger("   the CAPTCHA image did not change after a wrong answer.")
     return False
 
 
@@ -459,11 +528,18 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
                "Install one: pip install ddddocr.")
         return False
 
+    # A popup CAPTCHA counts as solved once the popup closes, even if the
+    # page behind it has its own CAPTCHA (the search form does).
+    in_dialog = _captcha_dialog(page) is not None
+
+    def cleared():
+        return (_captcha_dialog(page) is None) if in_dialog else (_captcha_scope(page) is None)
+
     logger(" CAPTCHA detected — solving with OCR...")
     for attempt in range(1, max_attempts + 1):
         if stop_check and stop_check():
             return True
-        if _captcha_scope(page) is None:
+        if cleared():
             logger(" CAPTCHA cleared.")
             return True
 
@@ -475,6 +551,8 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
         if status == "retry":
             continue
 
+        scope = _captcha_scope(page)
+        old_src = _captcha_src(scope) if scope is not None else ""
         logger(f"   attempt {attempt}: submitting...")
         try:
             if submit is not None:
@@ -486,10 +564,18 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
             pass
         page.wait_for_timeout(800)
 
-        if (stop_check and stop_check()) or _captcha_scope(page) is None:
+        if (stop_check and stop_check()) or cleared():
             logger(f" CAPTCHA solved on attempt {attempt}.")
             return True
-        logger(f"   attempt {attempt}: incorrect, a new CAPTCHA loaded — retrying.")
+        logger(f"   attempt {attempt}: incorrect — getting a new CAPTCHA and retrying.")
+        scope = _captcha_scope(page)
+        if scope is not None and not _new_captcha(scope, page, old_src, logger):
+            if in_dialog:
+                # Close the popup; the caller repeats its click, which opens
+                # the popup again with a new image.
+                close_captcha_dialog(page)
+                logger("   closed the CAPTCHA popup to start over.")
+                return False
 
     logger(" Could not solve CAPTCHA after retries.")
     return False
