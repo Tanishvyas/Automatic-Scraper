@@ -8,13 +8,12 @@ import random
 
 from playwright.sync_api import sync_playwright
 
-from .captcha import _solve_captcha_anywhere, solve_captcha
+from . import portal
+from .captcha import _solve_captcha_anywhere
 from .config import DOWNLOAD_DIR, HEADLESS
 from .db import (
     init_db,
-    load_source_url_map,
     load_tender_identity_map,
-    normalize_source_url,
     normalize_tender_id,
     save_detailed_tenders,
     save_document_to_db,
@@ -80,8 +79,9 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
     context = page.context
     context.on("download", _on_download)
     try:
-        zip_sel = "a[title='Download as zip file'], a:has(img[src*='zip'])"
-        pdf_sel = "a:has-text('.pdf'), a[href$='.pdf']"
+        zip_sel = ("span.zip-main-text, a[title='Download as zip file'], "
+                   "a:has(img[src*='zip'])")
+        pdf_sel = "span.doc-name, a:has-text('.pdf'), a[href$='.pdf']"
         try:
             use_zip = page.locator(zip_sel).first.count() > 0 and page.locator(zip_sel).first.is_visible()
         except Exception:
@@ -216,37 +216,25 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
             pass
 
 
-def scrape_tender_page(page):
-    def get_value(label):
-        try:
-            loc = page.locator(f"xpath=//td[contains(normalize-space(.), '{label}')]/following-sibling::td[1]")
-            return loc.first.inner_text().strip()
-        except:
-            return "N/A"
+def run_scraper(logger_func, stop_event=None, settings=None):
+    """Scan the portals with Advanced Search and save new tenders.
 
-    return {
-        "tender_id": get_value("Tender ID"),
-        "reference_number": get_value("Tender Reference Number"),
-        "organisation_chain": get_value("Organisation Chain"),
-        "tender_type": get_value("Tender Type"),
-        "tender_category": get_value("Tender Category"),
-        "emd_amount": get_value("EMD Amount in"),
-        "title": get_value("Title"),
-        "published_date": get_value("Published Date"),
-        "bid_submission_end_date": get_value("Bid Submission End Date"),
-        "bid_opening_date": get_value("Bid Opening Date")
-    }
-
-
-def run_scraper(logger_func, stop_event=None):
+    ``settings`` picks what to scan: {"portals": [...], "types": [...],
+    "categories": [...], "products": [...]} using the names in portal.py.
+    Empty lists mean the defaults (etenders, Open Tender, any category).
+    """
     def stopped():
         return stop_event is not None and stop_event.is_set()
+
+    settings = settings or {}
+    portal_names = [p for p in settings.get("portals") or [] if p in portal.PORTALS] or [next(iter(portal.PORTALS))]
+    plan = portal.search_plan(settings.get("types") or [], settings.get("categories") or [],
+                              settings.get("products") or [])
 
     init_db()
     existing_id_by_key = load_tender_identity_map()
     existing_tenders = set(existing_id_by_key)
     completed_tenders = reconcile_existing_downloads(logger_func)
-    known_source_urls = load_source_url_map()
     total_new_tenders = 0
     attempted_this_run = set()
 
@@ -256,164 +244,54 @@ def run_scraper(logger_func, stop_event=None):
         browser = p.chromium.launch(headless=HEADLESS)
         context = browser.new_context(
             accept_downloads=True,
+            viewport={"width": 1440, "height": 900},
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0"
         )
-        main_page = context.new_page()
-
+        page = context.new_page()
         try:
-            main_page.goto("https://etenders.gov.in/eprocure/app?page=FrontEndTendersByOrganisation&service=page")
-            main_page.wait_for_load_state("networkidle")
+            for portal_name in portal_names:
+                portal_url = portal.PORTALS[portal_name]
+                for tender_type, category, product in plan:
+                    if stopped():
+                        logger_func(" Stop requested — halting before the next search.")
+                        return total_new_tenders
+                    label = " / ".join(x for x in (portal_name, tender_type, category, product) if x)
+                    logger_func(f"Searching: {label}")
+                    try:
+                        total = portal.run_search(page, portal_url, tender_type, category, product, logger_func)
+                    except Exception as exc:
+                        logger_func(f"   search failed: {exc}")
+                        continue
+                    logger_func(f"   {total} tender(s) found.")
+                    if not total:
+                        continue
+                    portal.set_page_size(page)
 
-            org_links = main_page.locator("table.list_table td a").all_inner_texts()
-            org_names = list(dict.fromkeys(name.strip() for name in org_links if name.strip()))
-            if not org_names:
-                # The portal moved to a new site in Dec 2026; without this the
-                # scan "completes" in seconds with 0 tenders and no warning.
-                raise RuntimeError(
-                    "Could not find the organisation list on the portal. "
-                    "The 'Tenders by Organisation' page may have changed or expired."
-                )
-
-            for org in org_names:
-                if stopped():
-                    logger_func(" Stop requested — halting before next organisation.")
-                    break
-                logger_func(f"Processing: {org}")
-                try:
-                    main_page.goto("https://etenders.gov.in/eprocure/app?page=FrontEndTendersByOrganisation&service=page")
-                    main_page.locator(f"a:has-text('{org}')").first.click()
-                    main_page.wait_for_load_state("networkidle")
-
-                    has_next_page = True
-                    seen_hrefs_for_org = set()
-                    while has_next_page:
-                        if stopped():
-                            break
-                        links = main_page.locator("table tr td:nth-child(5) a").all()
-                        hrefs = [
-                            link.get_attribute("href") for link in links
-                            if "Title" not in link.inner_text() and link.get_attribute("href")
-                        ]
-
-                        for href in hrefs:
-                            if stopped():
+                    seen_in_search = set()
+                    try:
+                        while not stopped():
+                            for tender_id, org in portal.result_rows(page):
+                                if stopped():
+                                    break
+                                key = normalize_tender_id(tender_id)
+                                if key in seen_in_search:
+                                    continue
+                                seen_in_search.add(key)
+                                # Known tenders with verified files need no visit.
+                                if key in completed_tenders or key in attempted_this_run:
+                                    continue
+                                total_new_tenders += _process_tender(
+                                    page, tender_id, logger_func, existing_id_by_key,
+                                    existing_tenders, completed_tenders, attempted_this_run,
+                                )
+                            if stopped() or not portal.next_page(page):
                                 break
-                            full_url = f"https://etenders.gov.in{href}" if href.startswith("/") else href
-                            source_key = normalize_source_url(full_url)
-                            if source_key in seen_hrefs_for_org:
-                                continue
-                            seen_hrefs_for_org.add(source_key)
-
-                            # On repeat scans, avoid reopening detail pages that
-                            # already have a verified download. New URLs and any
-                            # pending/failed downloads are still inspected.
-                            cached_tender_id = known_source_urls.get(source_key)
-                            if cached_tender_id and normalize_tender_id(cached_tender_id) in completed_tenders:
-                                continue
-
-                            detail_page = None
-                            try:
-                                detail_page = context.new_page()
-                                detail_page.goto(full_url)
-                                detail_page.wait_for_load_state("networkidle")
-
-                                # Preserve the current CAPTCHA-solving flow.
-                                if not solve_captcha(detail_page, logger_func):
-                                    logger_func("    CAPTCHA was not solved; this tender will be revisited on the next run.")
-                                    continue
-
-                                tender_data = scrape_tender_page(detail_page)
-                                scraped_id = tender_data["tender_id"]
-                                if scraped_id == "N/A" or not normalize_tender_id(scraped_id):
-                                    logger_func("    No Tender ID found on this page (captcha unsolved or unexpected layout).")
-                                    continue
-
-                                identity_key = normalize_tender_id(scraped_id)
-                                # Reuse the existing database ID if only casing or
-                                # whitespace differs, so files and records stay linked.
-                                t_id = existing_id_by_key.get(identity_key, str(scraped_id).strip())
-                                tender_data["tender_id"] = t_id
-                                tender_data["source_url"] = full_url
-
-                                # Older records lack source_url. Visit them once to
-                                # backfill it, then skip the already verified download.
-                                if identity_key in completed_tenders or identity_key in attempted_this_run:
-                                    if source_key not in known_source_urls:
-                                        save_detailed_tenders([tender_data])
-                                        known_source_urls[source_key] = t_id
-                                    continue
-
-                                is_new_tender = identity_key not in existing_tenders
-                                safe_org = "".join(
-                                    c for c in org if c.isalnum() or c in (' ', '_', '-')
-                                ).strip()
-                                safe_id = "".join(c for c in t_id if c.isalnum() or c in ('_', '-'))
-                                expected_tender_dir = os.path.join(DOWNLOAD_DIR, safe_org, safe_id)
-                                tender_data["pdf_path"] = expected_tender_dir
-                                tender_data["pdf_url"] = None
-
-                                # Insert metadata before download. Upserts refresh
-                                # metadata/source URL without resetting download state.
-                                inserted_count = save_detailed_tenders([tender_data])
-                                existing_tenders.add(identity_key)
-                                existing_id_by_key.setdefault(identity_key, t_id)
-                                known_source_urls[source_key] = t_id
-
-                                if inserted_count:
-                                    total_new_tenders += inserted_count
-                                    logger_func(f" NEW TENDER DETECTED: {t_id} — {tender_data.get('title', 'Untitled')}")
-                                else:
-                                    logger_func(f"   Resuming or refreshing tender {t_id}.")
-
-                                set_tender_download_state(
-                                    t_id, "downloading", tender_dir=expected_tender_dir,
-                                    pdf_url=None, error=None, increment_attempt=True
-                                )
-                                count, tender_dir, pdf_url = download_documents(
-                                    detail_page, t_id, org, logger_func
-                                )
-
-                                if count > 0 and verify_tender_download(tender_dir):
-                                    set_tender_download_state(
-                                        t_id, "downloaded", tender_dir=tender_dir,
-                                        pdf_url=pdf_url, error=None
-                                    )
-                                    completed_tenders.add(identity_key)
-                                    logger_func(f"    Verified {count} downloaded file(s) for tender {t_id}.")
-                                else:
-                                    failure = f"No verified documents after {MAX_DOWNLOAD_RETRIES} attempt(s); will retry on the next run."
-                                    set_tender_download_state(
-                                        t_id, "failed", tender_dir=tender_dir,
-                                        pdf_url=None, error=failure
-                                    )
-                                    logger_func(f"    {failure}")
-                                attempted_this_run.add(identity_key)
-
-                            except Exception as e:
-                                logger_func(f"   tender page error: {e}")
-                            finally:
-                                if detail_page is not None:
-                                    try:
-                                        if not detail_page.is_closed():
-                                            detail_page.close()
-                                    except Exception:
-                                        pass
-                                time.sleep(2)
-
-                        if stopped():
-                            break
-
-                        next_button = main_page.locator("a:has-text('Next')").first
-                        if next_button.is_visible():
-                            next_button.click()
-                            main_page.wait_for_load_state("networkidle")
-                            time.sleep(2)
-                        else:
-                            has_next_page = False
-                except Exception as e:
-                    logger_func(f"   organisation processing error for {org}: {e}")
-                    time.sleep(3)
-                    continue
+                            time.sleep(1)
+                    except Exception as exc:
+                        # Usually the results list was lost; the next scan picks
+                        # up whatever this search did not reach.
+                        logger_func(f"   search stopped early: {exc}")
+                    logger_func(f"   checked {len(seen_in_search)} of {total} tender(s) in this search.")
         finally:
             try:
                 browser.close()
@@ -421,3 +299,67 @@ def run_scraper(logger_func, stop_event=None):
                 pass
 
     return total_new_tenders
+
+
+def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_tenders,
+                    completed_tenders, attempted_this_run):
+    """Open one tender, save it, download its files, return to the results.
+
+    Returns 1 when the tender was new to the database, else 0.
+    """
+    identity_key = normalize_tender_id(tender_id)
+    new_count = 0
+    opened = False
+    try:
+        portal.open_tender(page, tender_id)
+        opened = True
+        tender_data = portal.details_to_record(portal.read_tender_details(page))
+        scraped_id = tender_data["tender_id"]
+        if scraped_id == "N/A" or normalize_tender_id(scraped_id) != identity_key:
+            logger_func(f"    Opened the wrong tender or no Tender ID for {tender_id}; skipping.")
+            return 0
+
+        t_id = existing_id_by_key.get(identity_key, str(scraped_id).strip())
+        tender_data["tender_id"] = t_id
+        tender_data["source_url"] = None
+        org = (tender_data.get("organisation_chain") or "Unknown").split("||")[0].strip()
+        safe_org = "".join(c for c in org if c.isalnum() or c in (' ', '_', '-')).strip()
+        safe_id = "".join(c for c in t_id if c.isalnum() or c in ('_', '-'))
+        expected_tender_dir = os.path.join(DOWNLOAD_DIR, safe_org, safe_id)
+        tender_data["pdf_path"] = expected_tender_dir
+        tender_data["pdf_url"] = None
+
+        inserted_count = save_detailed_tenders([tender_data])
+        existing_tenders.add(identity_key)
+        existing_id_by_key.setdefault(identity_key, t_id)
+        if inserted_count:
+            new_count = inserted_count
+            logger_func(f" NEW TENDER DETECTED: {t_id} — {tender_data.get('title', 'Untitled')}")
+        else:
+            logger_func(f"   Resuming or refreshing tender {t_id}.")
+
+        set_tender_download_state(
+            t_id, "downloading", tender_dir=expected_tender_dir,
+            pdf_url=None, error=None, increment_attempt=True
+        )
+        count, tender_dir, pdf_url = download_documents(page, t_id, org, logger_func, base_dir=DOWNLOAD_DIR)
+        if count > 0 and verify_tender_download(tender_dir):
+            set_tender_download_state(t_id, "downloaded", tender_dir=tender_dir, pdf_url=pdf_url, error=None)
+            completed_tenders.add(identity_key)
+            logger_func(f"    Verified {count} downloaded file(s) for tender {t_id}.")
+        else:
+            failure = f"No verified documents after {MAX_DOWNLOAD_RETRIES} attempt(s); will retry on the next run."
+            set_tender_download_state(t_id, "failed", tender_dir=tender_dir, pdf_url=None, error=failure)
+            logger_func(f"    {failure}")
+        attempted_this_run.add(identity_key)
+    except Exception as exc:
+        logger_func(f"   tender page error for {tender_id}: {exc}")
+    finally:
+        if opened:
+            try:
+                portal.back_to_results(page)
+            except Exception as exc:
+                logger_func(f"   could not return to the results list: {exc}")
+                raise
+        time.sleep(random.uniform(1.0, 2.0))
+    return new_count

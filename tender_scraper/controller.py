@@ -1,5 +1,7 @@
 """Background scraper controller (Start / Stop and scheduled scans)."""
 
+import json
+import os
 import time
 import threading
 import collections
@@ -10,6 +12,26 @@ import streamlit as st
 from .db import finish_scrape_run, init_db, start_scrape_run
 from .enrich import run_enrichment
 from .scraper import run_scraper
+
+# What to scan (portals, tender types, categories, product categories). Saved
+# next to the app so automatic scans keep the same choices after a restart.
+SCAN_SETTINGS_FILE = os.path.abspath("scan_settings.json")
+DEFAULT_SCAN_SETTINGS = {"portals": [], "types": ["Open Tender"], "categories": [], "products": []}
+
+
+def load_scan_settings():
+    try:
+        with open(SCAN_SETTINGS_FILE) as f:
+            data = json.load(f)
+        return {key: list(data.get(key) or []) for key in DEFAULT_SCAN_SETTINGS}
+    except (OSError, ValueError):
+        return {key: list(value) for key, value in DEFAULT_SCAN_SETTINGS.items()}
+
+
+def save_scan_settings(settings):
+    with open(SCAN_SETTINGS_FILE, "w") as f:
+        json.dump(settings, f, indent=2)
+
 
 # --------------------------------------------------------------------------- #
 # Background scraper controller (Start / Stop from the browser)
@@ -32,6 +54,24 @@ class ScraperController:
         self.last_result = None
         self.last_finished_at = None
         self.last_error = None
+        self._scan_settings = load_scan_settings()
+
+    @property
+    def scan_settings(self):
+        with self._state_lock:
+            return {key: list(value) for key, value in self._scan_settings.items()}
+
+    def configure_scan(self, settings):
+        """Choose what the next scans search for (also saved to disk)."""
+        clean = {key: list(settings.get(key) or []) for key in DEFAULT_SCAN_SETTINGS}
+        with self._state_lock:
+            changed = clean != self._scan_settings
+            self._scan_settings = clean
+        if changed:
+            try:
+                save_scan_settings(clean)
+            except OSError:
+                pass
 
     @property
     def auto_enabled(self):
@@ -135,7 +175,7 @@ class ScraperController:
             except Exception as db_exc:
                 self.log(f" Could not write scan history: {db_exc}")
 
-            new_count = run_scraper(self.log, self._stop)
+            new_count = run_scraper(self.log, self._stop, self.scan_settings)
             self.last_result = new_count
             status = "stopped" if self._stop.is_set() else "completed"
             if self._stop.is_set():

@@ -15,7 +15,7 @@ from PIL import Image
 # --------------------------------------------------------------------------- #
 SEL_CAPTCHA_IMG = (
     "#captchaImage, img#captchaImage, img[src*='captcha'], img[src*='Captcha'], "
-    "img[id*='aptcha'], img[name*='aptcha']"
+    "img[id*='aptcha'], img[name*='aptcha'], img[alt*='aptcha' i]"
 )
 SEL_CAPTCHA_INPUT = (
     "#captchaText, input[id*='aptcha'], input[name*='aptcha'], "
@@ -25,10 +25,14 @@ SEL_CAPTCHA_SUBMIT = (
     # Match "Submit" specifically — NOT the adjacent "Cancel" button, so we never
     # use a bare input[type='submit'] (which would also match Cancel).
     "#Submit, input[value='Submit' i], input[name='Submit' i], "
-    "button:has-text('Submit'), a:has-text('Submit')"
+    "button:has-text('Submit'), a:has-text('Submit'), "
+    # New (Dec 2026) portal dialogs use plain Vuetify buttons.
+    "button:text-is('Download'), button:text-is('Verify'), button:text-is('OK')"
 )
 # The "Refresh" button (id="captcha") swaps in a new captcha image.
-SEL_CAPTCHA_REFRESH = "#captcha, button:has-text('Refresh')"
+# On the new portal the refresh control is an image and "#captcha" is the
+# text box itself, so the image selector comes first and inputs are excluded.
+SEL_CAPTCHA_REFRESH = "img[src*='refresh'], #captcha:not(input), button:has-text('Refresh')"
 
 
 def _vis(page, selector):

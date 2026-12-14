@@ -178,7 +178,8 @@ def llm_sectors(rows, model=None):
         lines.append(
             f"- id: {row['tender_id']} | title: {str(row.get('title') or '')[:400]} | "
             f"organisation: {str(row.get('organisation_chain') or '')[:150]} | "
-            f"portal category: {row.get('tender_category') or 'unknown'}"
+            f"portal category: {row.get('tender_category') or 'unknown'} | "
+            f"portal product category: {row.get('product_category') or 'unknown'}"
         )
     prompt = "Sectors: " + "; ".join(SECTORS) + "\n\nTenders:\n" + "\n".join(lines)
 

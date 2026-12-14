@@ -127,7 +127,7 @@ def refresh_sectors(logger=None, use_llm=None):
     counts = {"llm": 0, "similar": 0, "rules": 0}
     try:
         cur.execute("""
-            SELECT tender_id, title, organisation_chain, tender_category, embedding
+            SELECT tender_id, title, organisation_chain, tender_category, product_category, embedding
               FROM tenders WHERE sector IS NULL ORDER BY first_seen_at DESC
         """)
         pending = cur.fetchall()
@@ -159,7 +159,8 @@ def refresh_sectors(logger=None, use_llm=None):
                 if sector:
                     labels[row["tender_id"]] = (sector, "similar")
                 else:
-                    labels[row["tender_id"]] = (sectors.rule_sector(row.get("title")), "rules")
+                    text = f"{row.get('title') or ''} {row.get('product_category') or ''}"
+                    labels[row["tender_id"]] = (sectors.rule_sector(text), "rules")
 
         psycopg2.extras.execute_batch(cur, """
             UPDATE tenders SET sector = %s, sector_source = %s

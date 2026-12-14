@@ -17,7 +17,7 @@ from .db import (
 )
 from .downloads import migrate_extract_existing, reconcile_existing_downloads
 from .duplicates import find_tender_duplicate_candidates
-from . import enrich, sectors, semantic
+from . import enrich, portal, sectors, semantic
 from .search import CLOSING_WINDOWS, EMD_BANDS, filter_tenders
 from .expiry import cleanup_expired_tenders
 from .file_server import start_file_server
@@ -108,6 +108,8 @@ def render_sidebar(controller, auto_removed):
         except Exception:
             pass
 
+        render_scan_choices(controller)
+
         running = controller.is_running()
         col_start, col_stop = st.columns(2)
         with col_start:
@@ -136,6 +138,28 @@ def render_sidebar(controller, auto_removed):
         logs = controller.get_logs()
         display_text = "\n".join(logs[-25:]) if logs else "Idle. Press Start to begin."
         st.code(display_text, language="text")
+
+
+def render_scan_choices(controller):
+    """Which portals and kinds of tenders the scraper searches for."""
+    st.subheader("What to scan")
+    saved = controller.scan_settings
+    fields = (
+        ("portals", "Portals", list(portal.PORTALS), "Default: etenders.gov.in"),
+        ("types", "Tender type", portal.TENDER_TYPES, "Default: Open Tender"),
+        ("categories", "Tender category", portal.TENDER_CATEGORIES, "Empty = all categories"),
+        ("products", "Product category", portal.PRODUCT_CATEGORIES, "Empty = all product categories"),
+    )
+    chosen = {}
+    for key, label, options, help_text in fields:
+        widget_key = f"scan_{key}"
+        if widget_key not in st.session_state:
+            st.session_state[widget_key] = [v for v in saved.get(key, []) if v in options]
+        chosen[key] = st.multiselect(label, options, key=widget_key, help=help_text)
+    controller.configure_scan(chosen)
+    searches = len(portal.search_plan(chosen["types"], chosen["categories"], chosen["products"]))
+    searches *= max(1, len(chosen["portals"]))
+    st.caption(f"Each scan runs {searches} search(es). Every search solves one CAPTCHA.")
 
 
 def render_ai_controls():
@@ -260,7 +284,8 @@ def render_dashboard(df):
 
         display_columns = [c for c in [
             "match_score", "tender_id", "title", "sector", "organisation_chain",
-            "emd_value", "closes_at", "tender_category", "tender_type", "reference_number",
+            "emd_value", "tender_value", "closes_at", "tender_category", "product_category",
+            "location", "tender_type", "reference_number",
             "published_date", "first_seen_at", "download_status", "pdf_url"
         ] if c in filtered_df.columns and not (c == "match_score" and query_embedding is None)]
 
@@ -274,6 +299,9 @@ def render_dashboard(df):
                 "emd_value": st.column_config.NumberColumn("EMD (₹)", format="%,.0f"),
                 "closes_at": st.column_config.DatetimeColumn("Closes", format="YYYY-MM-DD HH:mm"),
                 "tender_category": "Portal Category",
+                "product_category": "Product Category",
+                "tender_value": "Tender Value (₹)",
+                "location": "Location",
                 "tender_id": "Tender ID",
                 "reference_number": "Reference No.",
                 "published_date": "Published",
