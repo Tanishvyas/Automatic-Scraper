@@ -266,6 +266,13 @@ def run_scraper(logger_func, stop_event=None):
 
             org_links = main_page.locator("table.list_table td a").all_inner_texts()
             org_names = list(dict.fromkeys(name.strip() for name in org_links if name.strip()))
+            if not org_names:
+                # The portal moved to a new site in Dec 2026; without this the
+                # scan "completes" in seconds with 0 tenders and no warning.
+                raise RuntimeError(
+                    "Could not find the organisation list on the portal. "
+                    "The 'Tenders by Organisation' page may have changed or expired."
+                )
 
             for org in org_names:
                 if stopped():
