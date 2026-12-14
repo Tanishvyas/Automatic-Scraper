@@ -1,5 +1,6 @@
-# Streamlit dashboard
-streamlit
+# Web dashboard (FastAPI backend; the React frontend is prebuilt in tender_scraper/web)
+fastapi
+uvicorn[standard]
 pandas
 numpy
 

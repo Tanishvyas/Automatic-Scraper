@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine
 
-from . import enrich, portal, sectors, semantic
+from . import alerts, enrich, facts, portal, sectors, semantic
 from .config import DB_CONFIG, DOWNLOAD_DIR, FILE_SERVER_HOST, FILE_SERVER_PORT
 from .controller import DEFAULT_SCAN_SETTINGS, get_controller
 from .db import (
@@ -345,7 +345,7 @@ def stats():
     df = tenders_cache.get()
     if df.empty:
         return {"total": 0, "organisations": 0, "tender_types": 0, "downloads_to_retry": 0,
-                "new_24h": 0, "sectors": [], "sector_sources": []}
+                "new_24h": 0, "facts_read": 0, "sectors": [], "sector_sources": []}
     retry = 0
     if "download_status" in df.columns:
         retry = int(df["download_status"].fillna("pending").isin(["pending", "downloading", "failed"]).sum())
@@ -360,7 +360,9 @@ def stats():
     if "sector_source" in df.columns:
         sources = df["sector_source"].map(SOURCE_LABELS).fillna("Not yet").value_counts()
         source_counts = [{"name": k, "count": int(v)} for k, v in sources.items()]
+    facts_read = int((df["facts_status"] == "done").sum()) if "facts_status" in df.columns else 0
     return {
+        "facts_read": facts_read,
         "total": int(len(df)),
         "organisations": int(df["organisation_chain"].nunique()),
         "tender_types": int(df["tender_type"].nunique()),
@@ -380,6 +382,8 @@ class TenderQuery(BaseModel):
     category: str = "All"
     closing: str = "Any time"
     emd: str = "Any"
+    my_turnover: float | None = None  # rupees
+    max_months: int | None = None
     sort: str | None = None
     descending: bool = True
     offset: int = 0
@@ -391,7 +395,18 @@ LIST_COLUMNS = [
     "emd_value", "emd_amount", "tender_value", "closes_at", "bid_submission_end_date",
     "tender_category", "product_category", "location", "tender_type", "reference_number",
     "published_date", "published_at", "first_seen_at", "download_status", "pdf_url",
+    "facts_summary", "facts_status", "min_turnover", "completion_months",
 ]
+
+
+def _filters(q):
+    """The TenderQuery as filter_tenders keyword arguments (also what a saved search stores)."""
+    return {
+        "smart": bool(q.smart), "org": q.organisation, "sector_choice": list(q.sectors),
+        "portal_category": q.category, "closing": q.closing, "emd_band": q.emd,
+        "strictness": float(max(0.3, min(q.strictness, 0.9))),
+        "my_turnover": q.my_turnover or None, "max_months": q.max_months or None,
+    }
 
 
 @app.post("/api/tenders/query")
@@ -418,10 +433,9 @@ def query_tenders(q: TenderQuery):
         except Exception as exc:
             warning = f"Smart search unavailable, using exact words: {exc}"
 
-    out = filter_tenders(
-        df, text, smart, q.organisation, q.sectors, q.category, q.closing, q.emd,
-        max(0.3, min(q.strictness, 0.9)), query_embedding,
-    )
+    filters = _filters(q)
+    filters["smart"] = smart
+    out = filter_tenders(df, text, query_embedding=query_embedding, **filters)
     if q.sort and q.sort in out.columns:
         key = q.sort
         if key in ("emd_value", "match_score"):
@@ -515,6 +529,68 @@ def unpack(path: str = Body(..., embed=True)):
                    "Installing unar (brew install unar) opens more kinds of RAR files.",
         )
     return {"folder": _relative(root, folder)}
+
+
+# --------------------------------------------------------------------------- #
+# Document facts (read by AI) and saved searches
+# --------------------------------------------------------------------------- #
+@app.post("/api/facts/refresh")
+def facts_refresh():
+    if not sectors.llm_available():
+        raise HTTPException(status_code=400, detail="AI is not set up (AI_PROVIDER_API_KEY).")
+    log = get_controller().log
+    started = jobs.start("Reading document facts", lambda: facts.refresh_facts(log))
+    if not started:
+        raise HTTPException(status_code=409, detail="Another job is still running.")
+    return {"started": True}
+
+
+@app.post("/api/facts/retry-failed")
+def facts_retry_failed():
+    count = facts.reset_facts("failed")
+    tenders_cache.invalidate()
+    return {"reset": int(count or 0)}
+
+
+class SaveSearch(BaseModel):
+    name: str = ""
+    email: str | None = None
+    search: TenderQuery
+
+
+@app.get("/api/saved-searches")
+def saved_searches():
+    try:
+        return {"searches": _records(pd.DataFrame(alerts.list_saved_searches())),
+                "smtp_configured": alerts.smtp_configured()}
+    except Exception as exc:
+        return {"searches": [], "smtp_configured": alerts.smtp_configured(), "error": str(exc)}
+
+
+@app.post("/api/saved-searches")
+def create_saved_search(body: SaveSearch):
+    query = body.search.query.strip()
+    if not (body.name.strip() or query):
+        raise HTTPException(status_code=400, detail="Give the search a name.")
+    search_id = alerts.create_saved_search(body.name, query, _filters(body.search), body.email)
+    return {"id": _jsonable(search_id)}
+
+
+@app.get("/api/saved-searches/{search_id}/new")
+def saved_search_new(search_id: int):
+    return _records(alerts.new_matches(search_id))
+
+
+@app.post("/api/saved-searches/{search_id}/seen")
+def saved_search_seen(search_id: int):
+    alerts.mark_seen(search_id)
+    return {"ok": True}
+
+
+@app.delete("/api/saved-searches/{search_id}")
+def saved_search_delete(search_id: int):
+    alerts.delete_saved_search(search_id)
+    return {"ok": True}
 
 
 # --------------------------------------------------------------------------- #
