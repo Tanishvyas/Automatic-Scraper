@@ -124,7 +124,7 @@ def test_run_scraper_end_to_end(mock_site, stub_captcha, monkeypatch, tmp_path):
     conn = psycopg2.connect(**config.DB_CONFIG)
     conn.autocommit = True
     cur = conn.cursor()
-    cur.execute("DROP TABLE IF EXISTS tender_documents, tenders, scraper_runs CASCADE")
+    cur.execute("DROP TABLE IF EXISTS saved_search_hits, saved_searches, tender_documents, tenders, scraper_runs CASCADE")
     dbmod.init_db.clear()
 
     downloads_dir = str(tmp_path / "downloads")

@@ -36,6 +36,8 @@ Tenders often pack their price bid (BOQ) as a `.rar` inside the document bundle.
 | `tender_scraper/enrich.py` | Fills search fields: EMD as a number, dates, embeddings, sectors |
 | `tender_scraper/sectors.py` | Sector list, AI categorization and the local fallbacks |
 | `tender_scraper/semantic.py` | Smart search: local title embeddings and ranking |
+| `tender_scraper/facts.py` | Key facts (eligibility, turnover, experience, completion) read from tender PDFs by AI |
+| `tender_scraper/alerts.py` | Saved searches, new-match tracking and email alerts |
 | `tests/` | Unit tests (`pytest`) |
 | `requirements.txt` | Python packages |
 | `.env.example` | Template for your local `.env` database settings |
@@ -49,6 +51,16 @@ After every scan (and when you press **Categorize & index now** in the sidebar) 
 3. Gives each tender a sector, such as Civil Works & Construction or IT, Software & Telecom. With `AI_PROVIDER_API_KEY` set (or after `provider login`), AI picks the sector. Without it, the app copies the sector of the most similar tenders AI already labelled, or falls back to keyword rules. Edit `SECTOR_KEYWORDS` in `tender_scraper/sectors.py` to change the sector list.
 
 AI is only called for tenders that have no sector yet, so each tender is sent once. **Re-check local categories with AI** redoes the ones that were labelled locally.
+
+## Document facts
+
+When AI is set up, the app also reads the text of each downloaded tender's documents (notice first, then the tender document) and pulls out what a bidder needs: a short summary, minimum turnover, similar work experience, completion period, other eligibility rules, documents to submit, EMD exemptions, payment terms and conditions to watch out for. They show in the **Key facts** column, in **Tender facts from documents** below the table, and the search box matches them too. Two filters use them: **My annual turnover** hides tenders asking for more, and **Finish within** hides longer jobs. Tenders whose documents haven't been read are always shown.
+
+Up to 25 tenders are read after each scan (`TENDER_FACTS_PER_RUN`). Scanned PDFs have no text and are skipped.
+
+## Saved searches and alerts
+
+Set up a search and filters, then press **Save this search**. Tenders found later that match it are listed under **Saved searches** at the top of the dashboard after every scan. Add an email address and the SMTP settings in `.env` (see `.env.example`) to get the new matches by email as well.
 
 Run the tests with `pytest`.
 

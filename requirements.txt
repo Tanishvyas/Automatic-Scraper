@@ -26,6 +26,9 @@ python-dotenv
 ai_provider>=2.20
 pydantic
 
+# Reads text from tender PDFs for document facts
+pypdf
+
 # Smart search: local title embeddings (downloads a ~130 MB model on first use)
 sentence-transformers
 
