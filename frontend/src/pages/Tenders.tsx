@@ -126,11 +126,15 @@ export default function TendersPage() {
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && set({ query: text })}
               placeholder="Describe what you supply, e.g. solar street lights, or paste a tender ID"
               aria-label="Search tenders"
             />
             {text && <button className="icon-btn" onClick={() => setText("")} aria-label="Clear search"><Icon name="x" /></button>}
           </div>
+          <button className="ask" onClick={() => set({ query: text })}>
+            <Icon name={q.smart && smartReady ? "sparkle" : "search"} size={17} /> Search
+          </button>
           <Switch
             checked={q.smart && smartReady}
             disabled={!smartReady}
