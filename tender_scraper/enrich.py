@@ -6,8 +6,11 @@ need work, so it runs after every scan and from the dashboard button.
 Steps, in order:
 1. Typed copies of the portal's text fields: EMD as a number, dates as dates.
 2. Title embeddings for meaning-based search (local model, free).
-3. A sector for every tender: Claude when a credential is set, otherwise the
-   most similar Claude-labelled tenders, otherwise keyword rules.
+3. A sector for every tender: an AI model (Gemini, Groq or Claude, see
+   llm.py) when a key is set, otherwise the most similar AI-labelled
+   tenders, otherwise keyword rules.
+4. Key facts from the downloaded documents (AI only, see facts.py).
+5. Saved searches: record and email new matches (alerts.py).
 """
 
 import re
@@ -18,7 +21,7 @@ import psycopg2.extras
 
 from .config import DB_CONFIG
 from .expiry import parse_dt
-from . import sectors, semantic
+from . import facts, sectors, semantic
 
 LLM_BATCH_SIZE = 40
 EMBED_BATCH_SIZE = 256
@@ -141,11 +144,11 @@ def refresh_sectors(logger=None, use_llm=None):
                 try:
                     got = sectors.llm_sectors(batch)
                 except Exception as exc:
-                    _log(logger, f" Claude categorization stopped ({exc}); using local categorization for the rest.")
+                    _log(logger, f" AI categorization stopped ({exc}); using local categorization for the rest.")
                     break
                 for tid, sector in got.items():
                     labels[tid] = (sector, "llm")
-                _log(logger, f" Claude categorized {len(labels)} of {len(pending)} tender(s)...")
+                _log(logger, f" AI categorized {len(labels)} of {len(pending)} tender(s)...")
 
         remaining = [row for row in pending if row["tender_id"] not in labels]
         if remaining:
@@ -211,6 +214,8 @@ def run_enrichment(logger=None):
         ("typed", refresh_typed_fields),
         ("embedded", lambda: refresh_embeddings(logger)),
         ("sectors", lambda: refresh_sectors(logger)),
+        ("facts", lambda: facts.refresh_facts(logger)),
+        ("alerts", lambda: _check_alerts(logger)),
     ):
         try:
             summary[name] = step()
@@ -220,10 +225,22 @@ def run_enrichment(logger=None):
     sec = summary.get("sectors") or {}
     if any(sec.values()):
         _log(logger, (
-            f" Categorized {sum(sec.values())} tender(s): {sec['llm']} by Claude, "
+            f" Categorized {sum(sec.values())} tender(s): {sec['llm']} by AI, "
             f"{sec['similar']} by similarity, {sec['rules']} by keywords."
         ))
+    fc = summary.get("facts") or {}
+    if any(fc.values()):
+        _log(logger, (
+            f" Read document facts for {fc['read']} tender(s)"
+            + (f"; {fc['no_text']} had no readable text (scanned)" if fc["no_text"] else "")
+            + (f"; {fc['failed']} failed" if fc["failed"] else "") + "."
+        ))
     return summary
+
+
+def _check_alerts(logger):
+    from . import alerts
+    return alerts.check_saved_searches(logger)
 
 
 def _log(logger, message):

@@ -8,10 +8,10 @@ import urllib.parse
 import http.server
 import socketserver
 
-import streamlit as st
 import pandas as pd
 
 from .config import DOWNLOAD_DIR, FILE_SERVER_HOST, FILE_SERVER_PORT
+from .once import run_once
 
 # --------------------------------------------------------------------------- #
 # Local file server (clickable document links)
@@ -234,7 +234,7 @@ class _ThreadingServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-@st.cache_resource
+@run_once
 def start_file_server():
     """Serve DOWNLOAD_DIR over HTTP exactly once per process."""
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
