@@ -93,7 +93,7 @@ def render_sidebar(controller, auto_removed):
             next_run = controller.next_auto_run_at
             if next_run:
                 st.caption(f"Next automatic scan: {next_run.strftime('%Y-%m-%d %H:%M:%S')}")
-            st.caption("The browser stays visible for CAPTCHA handling. Automatic checks run while the Streamlit process remains running.")
+            st.caption("The scraper browser runs hidden (set SCRAPER_HEADLESS=false in .env to watch it). Automatic checks run while the Streamlit process remains running.")
         else:
             st.caption("Automatic checks are off. Use Start to run a scan manually.")
 

@@ -9,7 +9,7 @@ import random
 from playwright.sync_api import sync_playwright
 
 from .captcha import _solve_captcha_anywhere, solve_captcha
-from .config import DOWNLOAD_DIR
+from .config import DOWNLOAD_DIR, HEADLESS
 from .db import (
     init_db,
     load_source_url_map,
@@ -251,9 +251,9 @@ def run_scraper(logger_func, stop_event=None):
     attempted_this_run = set()
 
     with sync_playwright() as p:
-        # Keep the existing visible browser workflow so CAPTCHA prompts remain
-        # available to the user during both manual and scheduled checks.
-        browser = p.chromium.launch(headless=False)
+        # Headless by default: CAPTCHAs are solved by OCR, so no window is
+        # needed. Set SCRAPER_HEADLESS=false in .env to watch or step in.
+        browser = p.chromium.launch(headless=HEADLESS)
         context = browser.new_context(
             accept_downloads=True,
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0"

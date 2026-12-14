@@ -24,6 +24,9 @@ DB_CONFIG = {
     "port": os.getenv("DB_PORT", "5432"),
 }
 
+# Run the scraper's Chromium without a window (set SCRAPER_HEADLESS=false to see it).
+HEADLESS = os.getenv("SCRAPER_HEADLESS", "true").strip().lower() not in ("0", "false", "no", "off")
+
 # Folder where every tender's PDFs/zip live (the "hard drive" location).
 DOWNLOAD_DIR = os.path.abspath("tender_downloads")
 
