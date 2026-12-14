@@ -15,6 +15,7 @@ only needs changes in this file.
 import re
 import time
 
+from . import captcha as _captcha
 from .captcha import SEL_CAPTCHA_INPUT, _captcha_ocr_available, _fill_captcha_once
 
 PORTALS = {
@@ -105,6 +106,31 @@ def _no_records(page):
         return False
 
 
+limit_popups = 0  # View-limit popups seen; the scraper slows down after each.
+
+
+def _quiet(_msg):
+    pass
+
+
+def clear_limit_popup(page, logger=_quiet):
+    """Answer the portal's "Maximum limit reached" CAPTCHA popup, if open.
+
+    After a number of page views the portal asks for a CAPTCHA before it
+    carries on. The click that triggered it is lost, so callers repeat it.
+    Returns True if a popup was there.
+    """
+    if _captcha._captcha_dialog(page) is None:
+        return False
+    global limit_popups
+    limit_popups += 1
+    logger("   The portal asked for a CAPTCHA to continue (view limit); solving it and slowing down...")
+    if not _captcha.solve_captcha(page, logger):
+        raise RuntimeError("Could not answer the portal's view-limit CAPTCHA.")
+    page.wait_for_timeout(1000)
+    return True
+
+
 def run_search(page, portal_url, tender_type, category, product, logger, max_attempts=8):
     """Fill Advanced Search and submit it. Returns the total result count."""
     page.goto(portal_url)
@@ -121,6 +147,7 @@ def run_search(page, portal_url, tender_type, category, product, logger, max_att
         raise RuntimeError("No CAPTCHA OCR engine available. Install one: pip install ddddocr")
 
     for attempt in range(1, max_attempts + 1):
+        clear_limit_popup(page, logger)
         status, _ = _fill_captcha_once(page, logger, attempt)
         if status != "filled":
             continue
@@ -130,6 +157,8 @@ def run_search(page, portal_url, tender_type, category, product, logger, max_att
             counter = parse_counter(_counter_text(page))
             if counter:
                 return counter[2]
+            if clear_limit_popup(page, logger):
+                break  # The search was swallowed by the popup; search again.
             page.wait_for_timeout(500)
         logger(f"   search attempt {attempt}: no results shown (wrong CAPTCHA or no tenders), retrying...")
     if _no_records(page):
@@ -165,16 +194,37 @@ def result_rows(page):
     return rows
 
 
-def open_tender(page, tender_id):
+def open_tender(page, tender_id, logger=_quiet):
     """Click View on the row for ``tender_id`` and wait for its details."""
-    row = page.locator(RESULT_ROWS).filter(has_text=f"[{tender_id}]").first
-    row.locator("td").last.locator("span, button, i").first.click()
-    page.get_by_text("Tender Details").first.wait_for(timeout=20000)
+    for attempt in range(3):
+        clear_limit_popup(page, logger)
+        row = page.locator(RESULT_ROWS).filter(has_text=f"[{tender_id}]").first
+        row.locator("td").last.locator("span, button, i").first.click()
+        if _wait_for(page, lambda: page.get_by_text("Tender Details").first.is_visible(), 20, logger):
+            break
+    else:
+        raise RuntimeError(f"Tender {tender_id} did not open.")
     try:
         page.get_by_role("button", name="Expand All").first.click(timeout=5000)
         page.wait_for_timeout(800)
     except Exception:
         pass
+
+
+def _wait_for(page, check, seconds, logger):
+    """Poll ``check`` for up to ``seconds``. Returns False early if the
+    view-limit popup appeared (it has then been answered)."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            if check():
+                return True
+        except Exception:
+            pass
+        if clear_limit_popup(page, logger):
+            return False
+        page.wait_for_timeout(400)
+    return False
 
 
 _DETAIL_JS = """() => {
@@ -269,26 +319,28 @@ def documents_open_at(pairs):
         return None
 
 
-def back_to_results(page):
-    """Return from a tender to the results list (two tries: a leftover
-    dialog can swallow the first Back)."""
-    for attempt in range(2):
+def back_to_results(page, logger=_quiet):
+    """Return from a tender to the results list."""
+    rows_visible = lambda: page.locator(RESULT_ROWS).first.is_visible()
+    for attempt in range(3):
+        clear_limit_popup(page, logger)
+        if rows_visible() and "TenderInfoDetails" not in page.url:
+            return
         try:
             page.keyboard.press("Escape")
         except Exception:
             pass
-        page.go_back()
-        page.wait_for_load_state("networkidle")
-        try:
-            page.locator(RESULT_ROWS).first.wait_for(timeout=10000 if attempt == 0 else 20000)
+        if "TenderInfoDetails" in page.url:
+            page.go_back()
+            page.wait_for_load_state("networkidle")
+        if _wait_for(page, rows_visible, 10 if attempt == 0 else 20, logger):
             return
-        except Exception:
-            if attempt:
-                raise
+    raise RuntimeError("Could not get back to the results list.")
 
 
-def next_page(page):
+def next_page(page, logger=_quiet):
     """Go to the next results page. Returns False on the last page."""
+    clear_limit_popup(page, logger)
     before = parse_counter(_counter_text(page))
     if not before or before[1] >= before[2]:
         return False
@@ -303,10 +355,10 @@ def next_page(page):
             clicked = False
     if not clicked:
         return False
-    deadline = time.time() + 15
-    while time.time() < deadline:
-        now = parse_counter(_counter_text(page))
-        if now and now[0] != before[0]:
+    for attempt in range(2):
+        if attempt:
+            buttons.nth(2).click()  # The popup swallowed the first click.
+        changed = lambda: (parse_counter(_counter_text(page)) or before)[0] != before[0]
+        if _wait_for(page, changed, 15, logger):
             return True
-        page.wait_for_timeout(500)
     return False

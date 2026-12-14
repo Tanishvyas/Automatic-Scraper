@@ -53,14 +53,20 @@ def chromium_path(monkeypatch):
 
 
 def _fake_fill(page, logger, attempt):
-    page.fill("#captcha", "AB12CD")
-    return "filled", None
+    from tender_scraper import captcha
+    scope = captcha._captcha_scope(page)
+    if scope is None:
+        return "none", None
+    scope.locator("input#captcha").first.fill("AB12CD")
+    return "filled", captcha._scope_vis(scope, captcha.SEL_CAPTCHA_SUBMIT)
 
 
 @pytest.fixture()
 def stub_captcha(monkeypatch):
-    monkeypatch.setattr(portal, "_fill_captcha_once", _fake_fill)
-    monkeypatch.setattr(portal, "_captcha_ocr_available", lambda: True)
+    from tender_scraper import captcha
+    for module in (portal, captcha):
+        monkeypatch.setattr(module, "_fill_captcha_once", _fake_fill)
+        monkeypatch.setattr(module, "_captcha_ocr_available", lambda: True)
 
 
 def test_search_pages_and_details(mock_site, stub_captcha):
@@ -95,6 +101,8 @@ def test_search_pages_and_details(mock_site, stub_captcha):
         rows = portal.result_rows(page)
         assert len(rows) == 15 and rows[-1][0] == "2026_MOCK_300074_1"
         assert portal.next_page(page) is False
+        # Every 3rd click hit the view-limit popup, and each was answered.
+        assert page.evaluate("window.mockState.gates") >= 1
         browser.close()
 
 

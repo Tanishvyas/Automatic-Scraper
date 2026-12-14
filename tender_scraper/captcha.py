@@ -326,13 +326,33 @@ def _tesseract_ok():
     return ok
 
 
-def _captcha_scope(page):
-    """Find the page/frame that actually contains a visible captcha image.
+# Open popups (Vuetify overlays / dialogs). On the new portal a CAPTCHA can
+# be in a popup while the search form's own CAPTCHA is still on the page,
+# and both inputs have id="captcha", so the popup must win.
+SEL_CAPTCHA_DIALOG = ".v-overlay--active .v-card, .v-overlay--active [role='dialog'], [role='dialog']"
 
-    The captcha sometimes lives in a child frame, so we search the main frame
-    and every sub-frame. Returns the Frame to operate in, or None if there is
+
+def _captcha_dialog(page):
+    """The visible popup holding a CAPTCHA, as a locator, or None."""
+    try:
+        dialogs = page.locator(SEL_CAPTCHA_DIALOG).filter(has=page.locator(SEL_CAPTCHA_IMG))
+        for i in range(dialogs.count() - 1, -1, -1):
+            dialog = dialogs.nth(i)
+            if dialog.is_visible():
+                return dialog
+    except Exception:
+        pass
+    return None
+
+
+def _captcha_scope(page):
+    """Find where the visible captcha lives: a popup first, then the page or
+    any child frame. Returns a locator/frame to work in, or None if there is
     no captcha right now.
     """
+    dialog = _captcha_dialog(page)
+    if dialog is not None:
+        return dialog
     for frame in [page] + list(page.frames):
         try:
             loc = frame.locator(SEL_CAPTCHA_IMG).first
@@ -463,11 +483,18 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
                "Install one: pip install ddddocr.")
         return False
 
+    # A popup CAPTCHA counts as solved once the popup closes, even if the
+    # page behind it has its own CAPTCHA (the search form does).
+    in_dialog = _captcha_dialog(page) is not None
+
+    def cleared():
+        return (_captcha_dialog(page) is None) if in_dialog else (_captcha_scope(page) is None)
+
     logger(" CAPTCHA detected — solving with OCR...")
     for attempt in range(1, max_attempts + 1):
         if stop_check and stop_check():
             return True
-        if _captcha_scope(page) is None:
+        if cleared():
             logger(" CAPTCHA cleared.")
             return True
 
@@ -490,7 +517,7 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
             pass
         page.wait_for_timeout(800)
 
-        if (stop_check and stop_check()) or _captcha_scope(page) is None:
+        if (stop_check and stop_check()) or cleared():
             logger(f" CAPTCHA solved on attempt {attempt}.")
             return True
         logger(f"   attempt {attempt}: incorrect, a new CAPTCHA loaded — retrying.")

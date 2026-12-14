@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 
 from . import portal
 from .captcha import _captcha_scope, _solve_captcha_anywhere
-from .config import DOWNLOAD_DIR, HEADLESS
+from .config import DOWNLOAD_DIR, HEADLESS, TENDER_DELAY
 from .db import (
     init_db,
     load_tender_identity_map,
@@ -30,6 +30,12 @@ from .downloads import (
 from .file_server import build_pdf_url
 
 MAX_SEARCH_RECOVERIES = 3
+
+
+def _pause_between_tenders():
+    """Pause longer each time the portal shows its view-limit popup (up to 4x)."""
+    factor = min(1 + portal.limit_popups, 4)
+    return random.uniform(TENDER_DELAY, TENDER_DELAY * 1.5) * factor
 NO_DOCUMENTS = -1  # download_documents() result when the portal offers no files yet
 
 
@@ -332,7 +338,7 @@ def run_scraper(logger_func, stop_event=None, settings=None):
                                         page, tender_id, logger_func, existing_id_by_key,
                                         existing_tenders, completed_tenders, attempted_this_run,
                                     )
-                                if stopped() or not portal.next_page(page):
+                                if stopped() or not portal.next_page(page, logger_func):
                                     break
                                 time.sleep(1)
                             break
@@ -363,7 +369,7 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
     new_count = 0
     opened = False
     try:
-        portal.open_tender(page, tender_id)
+        portal.open_tender(page, tender_id, logger_func)
         opened = True
         pairs = portal.read_tender_details(page)
         tender_data = portal.details_to_record(pairs)
@@ -423,9 +429,9 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
     finally:
         if opened:
             try:
-                portal.back_to_results(page)
+                portal.back_to_results(page, logger_func)
             except Exception as exc:
                 logger_func(f"   could not return to the results list: {exc}")
                 raise
-        time.sleep(random.uniform(1.0, 2.0))
+        time.sleep(_pause_between_tenders())
     return new_count

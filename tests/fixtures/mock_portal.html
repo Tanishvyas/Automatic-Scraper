@@ -4,7 +4,7 @@
      a results table with a pager, and a tender details view. -->
 <html><head><meta charset="utf-8"><title>Mock portal</title>
 <style>.v-overlay{display:none}.v-overlay--active{display:block}</style></head>
-<body><main id="app"></main>
+<body><main id="app"></main><div id="gate" class="v-overlay"></div>
 <script>
 const TOTAL = 75;
 const tenders = Array.from({length: TOTAL}, (_, i) => ({
@@ -15,7 +15,20 @@ const tenders = Array.from({length: TOTAL}, (_, i) => ({
   // tender 3's downloads open in the future.
   docs: i === 1 ? 'none' : i === 2 ? 'dead' : i === 3 ? 'later' : 'zip',
 }));
-const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0};
+const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0, actions: 0, gates: 0};
+const CAPTCHA_SRC = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAAAeCAAAAAD/5VVWAAAAKElEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAeDZC2gABCdvAbQAAAABJRU5ErkJggg==";
+// Like the real portal, every few page views a "Maximum limit reached"
+// CAPTCHA popup appears and the click that caused it is dropped.
+function limited() {
+  state.actions += 1;
+  if (state.actions % 3 !== 0) return false;
+  const gate = document.getElementById('gate');
+  gate.innerHTML = `<div class="v-card"><p>Maximum limit reached. To continue, please verify by entering the captcha.</p>
+    <img alt="Captcha image" src="${CAPTCHA_SRC}" width="100"><input id="captcha" maxlength="6">
+    <button class="v-btn" id="gate-submit">Submit</button></div>`;
+  gate.className = 'v-overlay v-overlay--active';
+  return true;
+}
 const options = {"Tender Type": ["Open Tender", "Limited Tender"], "Tender Category": ["Goods", "Services", "Works"],
                  "Product Category": ["Civil Works - Roads", "Electrical Works"]};
 function field(label) {
@@ -73,11 +86,15 @@ document.addEventListener('click', e => {
   else if (el.matches('.v-list-item')) {
     if (el.dataset.label === 'size') { state.size = +el.textContent; state.page = 0; renderSearch(); }
     else { state.form[el.dataset.label] = el.textContent; renderSearch(); }
+  } else if (el.id === 'gate-submit') {
+    if (!el.parentElement.querySelector('input').value) return;
+    state.gates += 1;
+    const gate = document.getElementById('gate'); gate.innerHTML = ''; gate.className = 'v-overlay';
   } else if (el.id === 'search') {
-    if (!state.form['Tender Type'] || !document.getElementById('captcha').value) return;
+    if (!state.form['Tender Type'] || !document.querySelector('#app #captcha').value || limited()) return;
     state.searches += 1; state.results = tenders.slice(); state.page = 0; renderSearch();
-  } else if (el.id === 'next') { if ((state.page + 1) * state.size < state.results.length) { state.page += 1; renderSearch(); } }
-  else if (el.matches('.view')) { state.selected = el.dataset.id; location.hash = '#/TenderInfoDetails'; }
+  } else if (el.id === 'next') { if (limited()) return; if ((state.page + 1) * state.size < state.results.length) { state.page += 1; renderSearch(); } }
+  else if (el.matches('.view')) { if (limited()) return; state.selected = el.dataset.id; location.hash = '#/TenderInfoDetails'; }
   else if (el.matches('.zip-main-text')) {
     if (tenders.find(x => x.id === state.selected).docs === 'dead') return;
     const a = document.createElement('a');
