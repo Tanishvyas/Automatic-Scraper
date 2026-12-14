@@ -17,7 +17,7 @@ from .db import (
 )
 from .downloads import migrate_extract_existing, reconcile_existing_downloads
 from .duplicates import find_tender_duplicate_candidates
-from . import alerts, enrich, facts, portal, sectors, semantic
+from . import alerts, enrich, facts, llm, portal, sectors, semantic
 from .search import CLOSING_WINDOWS, EMD_BANDS, filter_tenders
 from .expiry import cleanup_expired_tenders
 from .file_server import start_file_server
@@ -168,7 +168,8 @@ def render_ai_controls():
     llm_on = sectors.llm_available()
     embed_on = semantic.embeddings_available()
     st.caption(
-        ("Categories: AI" if llm_on else "Categories: local only (set AI_PROVIDER_API_KEY for AI)")
+        (f"Categories: {llm.describe('sectors')}" if llm_on
+         else "Categories: local only (add GEMINI_API_KEY or GROQ_API_KEY to .env)")
         + " · "
         + ("Smart search: on" if embed_on else "Smart search: off (pip install sentence-transformers)")
     )
@@ -187,7 +188,7 @@ def render_ai_controls():
                 st.warning(message.strip())
     if llm_on:
         st.caption(
-            f"Document facts: AI reads up to {facts.FACTS_PER_RUN} downloaded tenders after each scan."
+            f"Document facts: {llm.describe('facts')} reads up to {facts.FACTS_PER_RUN} downloaded tenders after each scan."
         )
         if st.button("Read document facts now", width="stretch", key="ai_facts_now"):
             with st.spinner("Reading tender documents with AI..."):
@@ -203,9 +204,9 @@ def render_ai_controls():
         if st.button("Retry tenders whose facts failed", width="stretch", key="ai_facts_retry"):
             st.info(f"{facts.reset_facts('failed')} tender(s) will be read again.")
     else:
-        st.caption("Document facts: off (needs AI_PROVIDER_API_KEY or `provider login`).")
+        st.caption("Document facts: off (add GEMINI_API_KEY or GROQ_API_KEY to .env).")
     if llm_on and st.button("Re-check local categories with AI", width="stretch", key="ai_relabel"):
-        with st.spinner("Asking AI to categorize tenders that were labelled locally..."):
+        with st.spinner("Asking the AI model to categorize tenders that were labelled locally..."):
             enrich.reset_sectors("rules")
             enrich.reset_sectors("similar")
             summary = enrich.run_enrichment()
@@ -306,7 +307,7 @@ def render_tender_facts(filtered_df):
     with st.expander(f" Tender facts from documents ({len(with_facts)} in these results)"):
         if with_facts.empty:
             st.info("No facts read yet for these tenders. They are read after documents download "
-                    "(needs a AI credential).")
+                    "(needs GEMINI_API_KEY or GROQ_API_KEY in .env).")
             return
         options = {
             f"{row['tender_id']} — {str(row.get('title') or '')[:90]}": idx
