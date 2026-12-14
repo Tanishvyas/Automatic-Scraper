@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<!-- A small stand-in for the redesigned NIC portal (Dec 2026), with the same
+     structure the scraper relies on: Vuetify-style fields and menus, a captcha,
+     a results table with a pager, and a tender details view. -->
+<html><head><meta charset="utf-8"><title>Mock portal</title>
+<style>.v-overlay{display:none}.v-overlay--active{display:block}</style></head>
+<body><main id="app"></main><div id="gate" class="v-overlay"></div>
+<script>
+const TOTAL = 75;
+const tenders = Array.from({length: TOTAL}, (_, i) => ({
+  id: `2026_MOCK_${300000 + i}_1`, ref: `REF/${i}`,
+  title: i % 2 ? `Supply of LED street lights lot ${i}` : `Construction of CC road phase ${i}`,
+  org: `Mock Corporation||Unit ${i % 3}`,
+  // Tender 1 has no documents yet, tender 2 shows a link that does nothing,
+  // tender 3's downloads open in the future.
+  docs: i === 1 ? 'none' : i === 2 ? 'dead' : i === 3 ? 'later' : i === 4 ? 'flaky' : 'zip',
+}));
+const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0, actions: 0, gates: 0, opens: {}};
+const CAPTCHA_SRC = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAAAeCAAAAAD/5VVWAAAAKElEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAeDZC2gABCdvAbQAAAABJRU5ErkJggg==";
+// Like the real portal, every few page views a "Maximum limit reached"
+// CAPTCHA popup appears and the click that caused it is dropped.
+function limited() {
+  state.actions += 1;
+  if (state.actions % 3 !== 0) return false;
+  const gate = document.getElementById('gate');
+  gate.innerHTML = `<div class="v-card"><button class="v-btn close" id="gate-close"><i class="v-icon"></i></button>
+    <p>Maximum limit reached. To continue, please verify by entering the captcha.</p>
+    <img alt="Captcha image" src="${CAPTCHA_SRC}" width="100"><input id="captcha" maxlength="6">
+    <button class="v-btn" id="gate-submit">Submit</button></div>`;
+  gate.className = 'v-overlay v-overlay--active';
+  return true;
+}
+const options = {"Tender Type": ["Open Tender", "Limited Tender"], "Tender Category": ["Goods", "Services", "Works"],
+                 "Product Category": ["Civil Works - Roads", "Electrical Works"]};
+function field(label) {
+  return `<div class="v-col"><label>${label}</label><div class="v-field" data-label="${label}">${state.form[label] || 'Select'}</div></div>`;
+}
+function openMenu(label, items) {
+  const menu = document.getElementById('menu');
+  menu.innerHTML = items.map(o => `<div class="v-list-item" data-label="${label}">${o}</div>`).join('');
+  menu.className = 'v-overlay v-overlay--active';
+}
+function renderSearch() {
+  let html = `<div>${Object.keys(options).map(field).join('')}
+    <img alt="Captcha image" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAAAeCAAAAAD/5VVWAAAAKElEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAeDZC2gABCdvAbQAAAABJRU5ErkJggg==" width="100">
+    <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" class="refresh" width="20"><input id="captcha" name="captcha" maxlength="6">
+    <button class="v-btn" id="search">Search</button></div>
+    <div id="menu" class="v-overlay"></div>`;
+  if (state.results) {
+    const start = state.page * state.size;
+    const rows = state.results.slice(start, start + state.size);
+    html += `<table><tbody>${rows.map((t, i) => `<tr><td>${start + i + 1}</td><td>14-Dec-2026 06:00 PM</td>
+      <td>04-Jan-2027 03:00 PM</td><td>05-Jan-2027 03:30 PM</td><td>[${t.title}][${t.ref}][${t.id}]</td>
+      <td>${t.org}</td><td><span class="view" data-id="${t.id}">V</span></td></tr>`).join('')}</tbody></table>
+      <div class="d-flex"><span>Items Per Page:</span><div class="v-select"><div class="v-field" id="size">${state.size}</div></div></div>
+      <div class="d-flex"><p class="pr-2"><span>${start + 1} - ${Math.min(start + state.size, state.results.length)}</span> of <span>${state.results.length}</span></p>
+      <button id="first">|&lt;</button><button id="prev">&lt;</button><button id="next">&gt;</button><button id="last">&gt;|</button></div>`;
+  } else {
+    html += `<p>No Record Found</p>`;
+  }
+  document.getElementById('app').innerHTML = html;
+}
+function renderDetails() {
+  const t = tenders.find(x => x.id === state.selected);
+  const pair = (k, v) => `<tr><td class="bg-grey-lighten-4">${k}</td><td>${v}</td></tr>`;
+  document.getElementById('app').innerHTML = `<h3>Tender Details</h3><button id="expand">Expand All</button>
+    <div><div><span class="text-tertiary">Organisation Chain :</span></div><div>${t.org}</div></div>
+    <div><div><span class="text-tertiary">Tender ID :</span></div><div>${t.id}</div></div>
+    <div><div><span class="text-tertiary">Tender Reference Number :</span></div><div>${t.ref}</div></div>
+    <div><div><span class="text-tertiary">Tender Title :</span></div><div>${t.title}</div></div>
+    <div id="body"></div>`;
+  document.getElementById('expand').onclick = () => {
+    document.getElementById('body').innerHTML = `<table><tbody>
+      ${pair('Tender Type', state.form['Tender Type'])}${pair('Tender Category', state.form['Tender Category'] || 'Works')}
+      ${pair('EMD Amount in ₹', '2,29,914')}${pair('Tender Value in ₹', '1,14,95,710')}
+      ${pair('Product Category', 'Miscellaneous Works')}${pair('Location', 'MTPS, DVC.')}${pair('Pincode', '722183')}
+      ${pair('Published Date', '14-Dec-2026 06:00 PM')}${pair('Bid Submission End Date', '04-Jan-2027 03:00 PM')}
+      ${pair('Bid Opening Date', '05-Jan-2027 03:30 PM')}${pair('Document Download / Sale Start Date', t.docs === 'later' ? '01-Jan-2099 10:00 AM' : '14-Dec-2026 06:30 PM')}${pair('Work Description', t.title)}
+      </tbody></table>
+      <div class="tenderDoc">
+        <div class="mb-1"><span>NIT Document</span>
+          <table><tr><td><a class="doc-download-link"><span class="doc-name" data-file="nit.pdf">Tendernotice_1.pdf</span></a></td></tr></table></div>
+        <div class="mb-1"><span>Work Item Documents</span>
+          ${t.docs === 'none' ? '' : '<div class="zip-text-content"><a class="zip-download-btn"><span class="zip-main-text">Download as zip file</span></a></div>'}
+          <table><tr><td><a class="doc-download-link"><span class="doc-name" data-file="nit.pdf">NIT.pdf</span></a></td></tr></table></div>
+      </div>`;
+  };
+}
+function route() { location.hash === '#/TenderInfoDetails' ? renderDetails() : renderSearch(); }
+document.addEventListener('click', e => {
+  const el = e.target;
+  if (el.matches('.v-field[data-label]')) openMenu(el.dataset.label, options[el.dataset.label]);
+  else if (el.id === 'size') openMenu('size', ['10', '20', '60']);
+  else if (el.matches('.v-list-item')) {
+    if (el.dataset.label === 'size') { state.size = +el.textContent; state.page = 0; renderSearch(); }
+    else { state.form[el.dataset.label] = el.textContent; renderSearch(); }
+  } else if (el.id === 'gate-submit') {
+    const answer = el.parentElement.querySelector('input').value;
+    // A wrong answer leaves the same image up, as the real portal sometimes does.
+    if (!answer || answer === 'WRONG1') { state.wrong = (state.wrong || 0) + 1; return; }
+    state.gates += 1;
+    const gate = document.getElementById('gate'); gate.innerHTML = ''; gate.className = 'v-overlay';
+  } else if (el.closest('#gate-close')) {
+    const gate = document.getElementById('gate'); gate.innerHTML = ''; gate.className = 'v-overlay';
+  } else if (el.id === 'search') {
+    if (!state.form['Tender Type'] || !document.querySelector('#app #captcha').value || limited()) return;
+    state.searches += 1; state.results = tenders.slice(); state.page = 0; renderSearch();
+  } else if (el.id === 'next') { if (limited()) return; if ((state.page + 1) * state.size < state.results.length) { state.page += 1; renderSearch(); } }
+  else if (el.matches('.view')) { if (limited()) return; state.selected = el.dataset.id;
+    state.opens[el.dataset.id] = (state.opens[el.dataset.id] || 0) + 1; location.hash = '#/TenderInfoDetails'; }
+  else if (el.matches('.zip-main-text, .doc-name')) {
+    const t = tenders.find(x => x.id === state.selected);
+    if (t.docs === 'dead' || t.docs === 'none' && el.matches('.zip-main-text')) return;
+    if (el.matches('.doc-name')) {
+      // Tender 4's notice fails until its page has been opened a second time,
+      // like a download whose CAPTCHA kept failing.
+      if (t.docs === 'flaky' && (state.opens[t.id] || 0) < 2) return;
+    }
+    const a = document.createElement('a');
+    a.href = el.dataset.file || 'tender_docs.zip';
+    a.download = el.dataset.file ? el.textContent : `${state.selected}.zip`;
+    document.body.appendChild(a); a.click();
+  }
+});
+window.addEventListener('hashchange', route);
+if (!location.hash) location.hash = '#/TenderSearch'; else route();
+window.mockState = state;
+</script></body></html>

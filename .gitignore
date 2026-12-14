@@ -11,6 +11,7 @@ venv/
 env/
 
 # Scraped output and collected data
+scan_settings.json
 tender_downloads/
 captcha_dataset/
 *.log

@@ -25,6 +25,7 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
     """
 
     EXCEL_EXTENSIONS = {".xls"}
+    ARCHIVE_EXTENSIONS = {".rar", ".7z"}
     MAX_PREVIEW_ROWS = 5000
 
     def log_message(self, *args):  # silence per-request logging
@@ -43,7 +44,69 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_spreadsheet_preview(file_path, parsed.path)
             return
 
+        if os.path.isfile(file_path) and self._is_openable_archive(parsed.path, extension):
+            query = urllib.parse.parse_qs(parsed.query)
+            if query.get("download") != ["1"]:
+                self._open_archive(file_path, parsed.path)
+                return
+
         super().do_GET()
+
+    def _is_openable_archive(self, request_path, extension):
+        """RAR/7z anywhere, and ZIPs that sit inside a tender's documents folder.
+
+        The tender's own bundle ZIP is already unpacked into documents/, so it
+        keeps downloading as before.
+        """
+        if extension in self.ARCHIVE_EXTENSIONS:
+            return True
+        parts = urllib.parse.unquote(request_path).split("/")
+        return extension == ".zip" and "documents" in parts[:-1]
+
+    def _open_archive(self, file_path, request_path):
+        """Send the browser to the archive's unpacked folder instead of a download.
+
+        Archives are normally unpacked when the tender is saved; this unpacks
+        older ones on the first click.
+        """
+        import html
+        from .downloads import extract_archive
+
+        folder = extract_archive(file_path)
+        if folder and os.path.isdir(folder):
+            parent_url = request_path.rsplit("/", 1)[0]
+            location = parent_url + "/" + urllib.parse.quote(os.path.basename(folder)) + "/"
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        filename = html.escape(os.path.basename(file_path))
+        download_href = html.escape(
+            urllib.parse.quote(request_path, safe="/%") + "?download=1", quote=True
+        )
+        page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{filename}</title>
+<style>body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+margin: 32px; color: #202124; max-width: 640px; line-height: 1.5; }}
+a.download {{ display: inline-block; padding: 9px 13px; border: 1px solid #9aa0a6;
+border-radius: 6px; color: #174ea6; text-decoration: none; }}</style></head>
+<body><h1>{filename}</h1>
+<p>This archive could not be unpacked automatically. It may be password protected or
+damaged. Installing <code>unar</code> (<code>brew install unar</code>) lets the dashboard
+open more kinds of RAR files.</p>
+<p><a class="download" href="{download_href}">Download the archive</a></p>
+</body></html>"""
+        payload = page.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _send_original_spreadsheet(self, file_path):
         """Send the saved spreadsheet as a download when explicitly requested."""

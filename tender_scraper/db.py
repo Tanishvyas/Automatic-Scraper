@@ -78,6 +78,21 @@ def init_db():
         cur.execute("ALTER TABLE tenders ALTER COLUMN last_seen_at SET DEFAULT NOW()")
         cur.execute("ALTER TABLE tenders ALTER COLUMN last_seen_at SET NOT NULL")
 
+        # Search and categorization fields, filled in by tender_scraper.enrich.
+        # The portal's text values stay untouched; these are derived copies.
+        # Extra fields shown on the redesigned portal's tender page.
+        for column in ("product_category", "tender_value", "location", "pincode", "work_description"):
+            cur.execute(f"ALTER TABLE tenders ADD COLUMN IF NOT EXISTS {column} TEXT")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS emd_value NUMERIC")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS published_at TIMESTAMP")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS closes_at TIMESTAMP")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS sector VARCHAR")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS sector_source VARCHAR")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS embedding REAL[]")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS embedding_model VARCHAR")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_tenders_sector ON tenders (sector)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_tenders_closes_at ON tenders (closes_at)")
+
         cur.execute("""
             CREATE TABLE IF NOT EXISTS tender_documents (
                 id SERIAL PRIMARY KEY,
@@ -220,12 +235,14 @@ def save_detailed_tenders(new_tenders):
             tender_id, reference_number, organisation_chain, tender_type,
             tender_category, emd_amount, title, published_date,
             bid_submission_end_date, bid_opening_date, pdf_path, pdf_url,
-            source_url, first_seen_at, last_seen_at
+            source_url, product_category, tender_value, location, pincode,
+            work_description, first_seen_at, last_seen_at
         ) VALUES (
             %(tender_id)s, %(reference_number)s, %(organisation_chain)s, %(tender_type)s,
             %(tender_category)s, %(emd_amount)s, %(title)s, %(published_date)s,
             %(bid_submission_end_date)s, %(bid_opening_date)s, %(pdf_path)s, %(pdf_url)s,
-            %(source_url)s, NOW(), NOW()
+            %(source_url)s, %(product_category)s, %(tender_value)s, %(location)s, %(pincode)s,
+            %(work_description)s, NOW(), NOW()
         ) ON CONFLICT DO NOTHING
         RETURNING tender_id
     """
@@ -241,6 +258,11 @@ def save_detailed_tenders(new_tenders):
             bid_submission_end_date = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), bid_submission_end_date),
             bid_opening_date = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), bid_opening_date),
             source_url = COALESCE(NULLIF(%s, ''), source_url),
+            product_category = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), product_category),
+            tender_value = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), tender_value),
+            location = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), location),
+            pincode = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), pincode),
+            work_description = COALESCE(NULLIF(NULLIF(%s, ''), 'N/A'), work_description),
             last_seen_at = NOW()
         WHERE tender_id = %s
     """
@@ -249,6 +271,8 @@ def save_detailed_tenders(new_tenders):
             tender.setdefault("pdf_path", None)
             tender.setdefault("pdf_url", None)
             tender.setdefault("source_url", None)
+            for extra in ("product_category", "tender_value", "location", "pincode", "work_description"):
+                tender.setdefault(extra, None)
             cur.execute(insert_query, tender)
             inserted = cur.fetchone()
             if inserted:
@@ -265,6 +289,11 @@ def save_detailed_tenders(new_tenders):
                     tender.get("bid_submission_end_date"),
                     tender.get("bid_opening_date"),
                     tender.get("source_url"),
+                    tender.get("product_category"),
+                    tender.get("tender_value"),
+                    tender.get("location"),
+                    tender.get("pincode"),
+                    tender.get("work_description"),
                     tender.get("tender_id"),
                 ))
                 # This fallback is mainly for a concurrently inserted casing
@@ -282,7 +311,10 @@ def save_detailed_tenders(new_tenders):
                             tender.get("tender_type"), tender.get("tender_category"),
                             tender.get("emd_amount"), tender.get("title"),
                             tender.get("published_date"), tender.get("bid_submission_end_date"),
-                            tender.get("bid_opening_date"), tender.get("source_url"), existing[0],
+                            tender.get("bid_opening_date"), tender.get("source_url"),
+                            tender.get("product_category"), tender.get("tender_value"),
+                            tender.get("location"), tender.get("pincode"),
+                            tender.get("work_description"), existing[0],
                         ))
         conn.commit()
         return inserted_count

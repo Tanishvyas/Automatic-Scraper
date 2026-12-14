@@ -21,3 +21,13 @@ openpyxl
 
 # Loads database settings from a local .env file
 python-dotenv
+
+# AI categorization (Claude, optional: needs ANTHROPIC_API_KEY)
+anthropic>=2.20
+pydantic
+
+# Smart search: local title embeddings (downloads a ~130 MB model on first use)
+sentence-transformers
+
+# Tests
+pytest
