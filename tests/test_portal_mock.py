@@ -119,25 +119,26 @@ def test_run_scraper_end_to_end(mock_site, stub_captcha, monkeypatch, tmp_path):
     monkeypatch.setattr(scraper.random, "uniform", lambda a, b: 0)
     monkeypatch.setitem(portal.PORTALS, "Mock portal", mock_site)
 
-    # Stop after three tenders so the test stays quick.
+    # Stop after five tenders so the test stays quick. Tenders 1 and 2 have
+    # no downloadable documents and must be skipped without ending the scan.
     stop = threading.Event()
     logs = []
 
     def log(msg):
         logs.append(msg)
-        if sum("Verified" in m for m in logs) >= 3:
+        if sum("Verified" in m or "next scan" in m for m in logs) >= 5:
             stop.set()
 
     new = scraper.run_scraper(log, stop, {"portals": ["Mock portal"], "types": ["Open Tender"],
                                           "categories": ["Works"], "products": []})
-    assert new == 3, "\n".join(logs)
+    assert new == 5, "\n".join(logs)
 
     cur.execute("SELECT tender_id, title, tender_value, product_category, download_status "
                 "FROM tenders ORDER BY tender_id")
     rows = cur.fetchall()
-    assert [r[0] for r in rows] == ["2026_MOCK_300000_1", "2026_MOCK_300001_1", "2026_MOCK_300002_1"]
+    assert [r[0] for r in rows] == [f"2026_MOCK_30000{i}_1" for i in range(5)]
     assert rows[1][1:4] == ("Supply of LED street lights lot 1", "1,14,95,710", "Miscellaneous Works")
-    assert {r[4] for r in rows} == {"downloaded"}
+    assert [r[4] for r in rows] == ["downloaded", "no_documents", "no_documents", "downloaded", "downloaded"]
     zips = [f for _, _, files in os.walk(downloads_dir) for f in files if f.endswith(".zip")]
     assert len(zips) == 3
     cur.close()

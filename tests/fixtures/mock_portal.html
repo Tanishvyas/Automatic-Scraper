@@ -11,6 +11,8 @@ const tenders = Array.from({length: TOTAL}, (_, i) => ({
   id: `2026_MOCK_${300000 + i}_1`, ref: `REF/${i}`,
   title: i % 2 ? `Supply of LED street lights lot ${i}` : `Construction of CC road phase ${i}`,
   org: `Mock Corporation||Unit ${i % 3}`,
+  // Tender 1 has no documents yet; tender 2 shows a link that does nothing.
+  docs: i === 1 ? 'none' : i === 2 ? 'dead' : 'zip',
 }));
 const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0};
 const options = {"Tender Type": ["Open Tender", "Limited Tender"], "Tender Category": ["Goods", "Services", "Works"],
@@ -59,7 +61,7 @@ function renderDetails() {
       ${pair('Product Category', 'Miscellaneous Works')}${pair('Location', 'MTPS, DVC.')}${pair('Pincode', '722183')}
       ${pair('Published Date', '14-Dec-2026 06:00 PM')}${pair('Bid Submission End Date', '04-Jan-2027 03:00 PM')}
       ${pair('Bid Opening Date', '05-Jan-2027 03:30 PM')}${pair('Work Description', t.title)}
-      </tbody></table><div class="zip-text-content"><span class="zip-main-text">Download as zip file</span></div>`;
+      </tbody></table>${t.docs === 'none' ? '' : '<div class="zip-text-content"><span class="zip-main-text">Download as zip file</span></div>'}`;
   };
 }
 function route() { location.hash === '#/TenderInfoDetails' ? renderDetails() : renderSearch(); }
@@ -76,6 +78,7 @@ document.addEventListener('click', e => {
   } else if (el.id === 'next') { if ((state.page + 1) * state.size < state.results.length) { state.page += 1; renderSearch(); } }
   else if (el.matches('.view')) { state.selected = el.dataset.id; location.hash = '#/TenderInfoDetails'; }
   else if (el.matches('.zip-main-text')) {
+    if (tenders.find(x => x.id === state.selected).docs === 'dead') return;
     const a = document.createElement('a');
     a.href = 'tender_docs.zip'; a.download = `${state.selected}.zip`;
     document.body.appendChild(a); a.click();

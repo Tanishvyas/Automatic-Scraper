@@ -225,10 +225,47 @@ def details_to_record(pairs):
     }
 
 
+def documents_unavailable(page, zip_sel, pdf_sel):
+    """True when the details page offers nothing to download yet.
+
+    New tenders often appear before their documents are enabled: the
+    download link is missing, greyed out, or replaced by a message.
+    """
+    for selector in (zip_sel, pdf_sel):
+        link = page.locator(selector).first
+        try:
+            if not (link.count() and link.is_visible()):
+                continue
+            disabled = link.evaluate("""el => {
+                const box = el.closest('a, button, .v-btn, div') || el;
+                const off = n => n && (n.disabled || n.getAttribute('aria-disabled') === 'true' ||
+                    /(^|\\s)(v-btn--)?disabled(\\s|$)/.test(n.className || '') ||
+                    getComputedStyle(n).pointerEvents === 'none');
+                return off(el) || off(box);
+            }""")
+            if not disabled:
+                return False
+        except Exception:
+            continue
+    return True
+
+
 def back_to_results(page):
-    page.go_back()
-    page.wait_for_load_state("networkidle")
-    page.locator(RESULT_ROWS).first.wait_for(timeout=20000)
+    """Return from a tender to the results list (two tries: a leftover
+    dialog can swallow the first Back)."""
+    for attempt in range(2):
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+        page.go_back()
+        page.wait_for_load_state("networkidle")
+        try:
+            page.locator(RESULT_ROWS).first.wait_for(timeout=10000 if attempt == 0 else 20000)
+            return
+        except Exception:
+            if attempt:
+                raise
 
 
 def next_page(page):

@@ -9,7 +9,7 @@ import random
 from playwright.sync_api import sync_playwright
 
 from . import portal
-from .captcha import _solve_captcha_anywhere
+from .captcha import _captcha_scope, _solve_captcha_anywhere
 from .config import DOWNLOAD_DIR, HEADLESS
 from .db import (
     init_db,
@@ -28,6 +28,29 @@ from .downloads import (
 )
 from .file_server import build_pdf_url
 
+MAX_SEARCH_RECOVERIES = 3
+NO_DOCUMENTS = -1  # download_documents() result when the portal offers no files yet
+
+
+def _captcha_on_any_page(page):
+    try:
+        pages = [page] + [p for p in page.context.pages if p is not page]
+    except Exception:
+        pages = [page]
+    return any(_captcha_scope(p) is not None for p in pages)
+
+
+def _close_portal_dialogs(page):
+    """Close a CAPTCHA or message dialog left open so the next click works."""
+    try:
+        dialog = page.locator(".v-overlay--active .v-card, [role='dialog']").first
+        if dialog.count() and dialog.is_visible():
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+    except Exception:
+        pass
+
+
 def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR):
     """Download, verify, and retry tender documents using the existing click flow.
 
@@ -42,10 +65,11 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
     temp_dir = os.path.join(tender_dir, "temp_raw")
     os.makedirs(temp_dir, exist_ok=True)
 
-    tender_url = page.url
     collected = []
+    started = []
 
     def _on_download(download):
+        started.append(download)
         filepath = None
         try:
             suggested = download.suggested_filename or f"document_{len(collected) + 1}"
@@ -82,6 +106,12 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
         zip_sel = ("span.zip-main-text, a[title='Download as zip file'], "
                    "a:has(img[src*='zip'])")
         pdf_sel = "span.doc-name, a:has-text('.pdf'), a[href$='.pdf']"
+
+        if portal.documents_unavailable(page, zip_sel, pdf_sel):
+            logger(f"    No documents published yet for {tender_id}; will check again next scan.")
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return NO_DOCUMENTS, tender_dir, None
+
         try:
             use_zip = page.locator(zip_sel).first.count() > 0 and page.locator(zip_sel).first.is_visible()
         except Exception:
@@ -92,22 +122,25 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
             triggers = ["zip"]
         else:
             n_pdf = len(page.locator(pdf_sel).all())
-            if n_pdf == 0:
-                logger(f"No document links found for {tender_id}.")
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                return 0, tender_dir, None
             logger(f"Downloading {n_pdf} document(s) for {tender_id} (captcha may appear)...")
             triggers = list(range(n_pdf))
+
+        def _on_details_page():
+            # The portal is a single-page app: reloading the tender's URL would
+            # lose it, so only carry on while its details are still on screen.
+            try:
+                return page.locator(zip_sel if use_zip else pdf_sel).first.is_visible()
+            except Exception:
+                return False
 
         for idx, trig in enumerate(triggers):
             downloaded = False
             for attempt in range(1, MAX_DOWNLOAD_RETRIES + 1):
                 before = len(collected)
                 try:
-                    # Return to the tender page so the link locators stay valid.
-                    if page.url != tender_url:
-                        page.goto(tender_url)
-                        page.wait_for_load_state("networkidle")
+                    if not _on_details_page():
+                        logger("    The tender page closed; skipping its remaining downloads.")
+                        break
 
                     link = (page.locator(zip_sel).first if trig == "zip"
                             else page.locator(pdf_sel).nth(trig))
@@ -117,17 +150,15 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
                         pass  # A download/navigation may interrupt the click.
                     page.wait_for_timeout(1500)
 
-                    # The click may land on the CAPTCHA download gate.
+                    # The click may open the CAPTCHA download dialog.
+                    captcha_seen = _captcha_on_any_page(page)
                     captcha_handled = _solve_captcha_anywhere(
                         page, logger, stop_check=lambda: len(collected) > before
                     )
 
                     # If CAPTCHA solving cleared the gate without starting the
-                    # download, return to the same tender and click the same link.
-                    if captcha_handled and len(collected) == before:
-                        if page.url != tender_url:
-                            page.goto(tender_url)
-                            page.wait_for_load_state("networkidle")
+                    # download, click the same link once more.
+                    if captcha_handled and len(collected) == before and _on_details_page():
                         link = (page.locator(zip_sel).first if trig == "zip"
                                 else page.locator(pdf_sel).nth(trig))
                         try:
@@ -138,6 +169,16 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
                         _solve_captcha_anywhere(
                             page, logger, stop_check=lambda: len(collected) > before
                         )
+                    _close_portal_dialogs(page)
+
+                    # No CAPTCHA and no file on the first click: the portal has
+                    # downloads switched off for this tender, so don't keep trying.
+                    if attempt == 1 and not captcha_seen and not started:
+                        page.wait_for_timeout(5000)
+                        if not started and not _captcha_on_any_page(page):
+                            logger(f"    Download is not enabled for {tender_id} yet; will check again next scan.")
+                            shutil.rmtree(temp_dir, ignore_errors=True)
+                            return NO_DOCUMENTS, tender_dir, None
 
                     deadline = time.time() + 25
                     while len(collected) == before and time.time() < deadline:
@@ -257,40 +298,50 @@ def run_scraper(logger_func, stop_event=None, settings=None):
                         return total_new_tenders
                     label = " / ".join(x for x in (portal_name, tender_type, category, product) if x)
                     logger_func(f"Searching: {label}")
-                    try:
-                        total = portal.run_search(page, portal_url, tender_type, category, product, logger_func)
-                    except Exception as exc:
-                        logger_func(f"   search failed: {exc}")
-                        continue
-                    logger_func(f"   {total} tender(s) found.")
-                    if not total:
-                        continue
-                    portal.set_page_size(page)
-
                     seen_in_search = set()
-                    try:
-                        while not stopped():
-                            for tender_id, org in portal.result_rows(page):
-                                if stopped():
+                    total = None
+                    # If the results list is lost (the site reloads or a tender
+                    # page won't close), search again and carry on where it was.
+                    for recovery in range(MAX_SEARCH_RECOVERIES + 1):
+                        if stopped():
+                            break
+                        try:
+                            total = portal.run_search(page, portal_url, tender_type, category, product, logger_func)
+                        except Exception as exc:
+                            logger_func(f"   search failed: {exc}")
+                            break
+                        if recovery == 0:
+                            logger_func(f"   {total} tender(s) found.")
+                        if not total:
+                            break
+                        portal.set_page_size(page)
+                        try:
+                            while not stopped():
+                                for tender_id, org in portal.result_rows(page):
+                                    if stopped():
+                                        break
+                                    key = normalize_tender_id(tender_id)
+                                    if key in seen_in_search:
+                                        continue
+                                    seen_in_search.add(key)
+                                    # Known tenders with verified files need no visit.
+                                    if key in completed_tenders or key in attempted_this_run:
+                                        continue
+                                    total_new_tenders += _process_tender(
+                                        page, tender_id, logger_func, existing_id_by_key,
+                                        existing_tenders, completed_tenders, attempted_this_run,
+                                    )
+                                if stopped() or not portal.next_page(page):
                                     break
-                                key = normalize_tender_id(tender_id)
-                                if key in seen_in_search:
-                                    continue
-                                seen_in_search.add(key)
-                                # Known tenders with verified files need no visit.
-                                if key in completed_tenders or key in attempted_this_run:
-                                    continue
-                                total_new_tenders += _process_tender(
-                                    page, tender_id, logger_func, existing_id_by_key,
-                                    existing_tenders, completed_tenders, attempted_this_run,
-                                )
-                            if stopped() or not portal.next_page(page):
-                                break
-                            time.sleep(1)
-                    except Exception as exc:
-                        # Usually the results list was lost; the next scan picks
-                        # up whatever this search did not reach.
-                        logger_func(f"   search stopped early: {exc}")
+                                time.sleep(1)
+                            break
+                        except Exception as exc:
+                            if recovery < MAX_SEARCH_RECOVERIES:
+                                logger_func(f"   lost the results list ({exc}); searching again to continue...")
+                            else:
+                                logger_func(f"   search stopped early: {exc}")
+                    if total is None:
+                        continue
                     logger_func(f"   checked {len(seen_in_search)} of {total} tender(s) in this search.")
         finally:
             try:
@@ -343,7 +394,12 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
             pdf_url=None, error=None, increment_attempt=True
         )
         count, tender_dir, pdf_url = download_documents(page, t_id, org, logger_func, base_dir=DOWNLOAD_DIR)
-        if count > 0 and verify_tender_download(tender_dir):
+        if count == NO_DOCUMENTS:
+            set_tender_download_state(
+                t_id, "no_documents", tender_dir=None, pdf_url=None,
+                error="The portal has not published documents yet; checked again on the next scan.",
+            )
+        elif count > 0 and verify_tender_download(tender_dir):
             set_tender_download_state(t_id, "downloaded", tender_dir=tender_dir, pdf_url=pdf_url, error=None)
             completed_tenders.add(identity_key)
             logger_func(f"    Verified {count} downloaded file(s) for tender {t_id}.")
