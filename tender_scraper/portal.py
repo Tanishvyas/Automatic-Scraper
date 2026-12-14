@@ -250,6 +250,25 @@ def documents_unavailable(page, zip_sel, pdf_sel):
     return True
 
 
+PORTAL_TZ = "Asia/Kolkata"
+
+
+def documents_open_at(pairs):
+    """When the portal starts allowing downloads, as an aware datetime, or None.
+
+    Newly published tenders show a "Document Download / Sale Start Date"
+    a little in the future; until then the download does nothing.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    raw = (pairs.get("Document Download / Sale Start Date") or "").strip()
+    try:
+        return datetime.strptime(raw, "%d-%b-%Y %I:%M %p").replace(tzinfo=ZoneInfo(PORTAL_TZ))
+    except ValueError:
+        return None
+
+
 def back_to_results(page):
     """Return from a tender to the results list (two tries: a leftover
     dialog can swallow the first Back)."""

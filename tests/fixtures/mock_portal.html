@@ -11,8 +11,9 @@ const tenders = Array.from({length: TOTAL}, (_, i) => ({
   id: `2026_MOCK_${300000 + i}_1`, ref: `REF/${i}`,
   title: i % 2 ? `Supply of LED street lights lot ${i}` : `Construction of CC road phase ${i}`,
   org: `Mock Corporation||Unit ${i % 3}`,
-  // Tender 1 has no documents yet; tender 2 shows a link that does nothing.
-  docs: i === 1 ? 'none' : i === 2 ? 'dead' : 'zip',
+  // Tender 1 has no documents yet, tender 2 shows a link that does nothing,
+  // tender 3's downloads open in the future.
+  docs: i === 1 ? 'none' : i === 2 ? 'dead' : i === 3 ? 'later' : 'zip',
 }));
 const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0};
 const options = {"Tender Type": ["Open Tender", "Limited Tender"], "Tender Category": ["Goods", "Services", "Works"],
@@ -60,7 +61,7 @@ function renderDetails() {
       ${pair('EMD Amount in ₹', '2,29,914')}${pair('Tender Value in ₹', '1,14,95,710')}
       ${pair('Product Category', 'Miscellaneous Works')}${pair('Location', 'MTPS, DVC.')}${pair('Pincode', '722183')}
       ${pair('Published Date', '14-Dec-2026 06:00 PM')}${pair('Bid Submission End Date', '04-Jan-2027 03:00 PM')}
-      ${pair('Bid Opening Date', '05-Jan-2027 03:30 PM')}${pair('Work Description', t.title)}
+      ${pair('Bid Opening Date', '05-Jan-2027 03:30 PM')}${pair('Document Download / Sale Start Date', t.docs === 'later' ? '01-Jan-2099 10:00 AM' : '14-Dec-2026 06:30 PM')}${pair('Work Description', t.title)}
       </tbody></table>${t.docs === 'none' ? '' : '<div class="zip-text-content"><span class="zip-main-text">Download as zip file</span></div>'}`;
   };
 }

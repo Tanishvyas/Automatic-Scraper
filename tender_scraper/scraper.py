@@ -5,6 +5,7 @@ import time
 import zipfile
 import shutil
 import random
+from datetime import datetime, timezone
 
 from playwright.sync_api import sync_playwright
 
@@ -364,7 +365,8 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
     try:
         portal.open_tender(page, tender_id)
         opened = True
-        tender_data = portal.details_to_record(portal.read_tender_details(page))
+        pairs = portal.read_tender_details(page)
+        tender_data = portal.details_to_record(pairs)
         scraped_id = tender_data["tender_id"]
         if scraped_id == "N/A" or normalize_tender_id(scraped_id) != identity_key:
             logger_func(f"    Opened the wrong tender or no Tender ID for {tender_id}; skipping.")
@@ -388,6 +390,14 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
             logger_func(f" NEW TENDER DETECTED: {t_id} — {tender_data.get('title', 'Untitled')}")
         else:
             logger_func(f"   Resuming or refreshing tender {t_id}.")
+
+        opens_at = portal.documents_open_at(pairs)
+        if opens_at and opens_at > datetime.now(timezone.utc):
+            message = f"Documents open for download at {opens_at:%d-%b-%Y %I:%M %p}; checked again on the next scan."
+            logger_func(f"    {message}")
+            set_tender_download_state(t_id, "no_documents", tender_dir=None, pdf_url=None, error=message)
+            attempted_this_run.add(identity_key)
+            return new_count
 
         set_tender_download_state(
             t_id, "downloading", tender_dir=expected_tender_dir,

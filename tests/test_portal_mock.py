@@ -119,7 +119,7 @@ def test_run_scraper_end_to_end(mock_site, stub_captcha, monkeypatch, tmp_path):
     monkeypatch.setattr(scraper.random, "uniform", lambda a, b: 0)
     monkeypatch.setitem(portal.PORTALS, "Mock portal", mock_site)
 
-    # Stop after five tenders so the test stays quick. Tenders 1 and 2 have
+    # Stop after five tenders so the test stays quick. Tenders 1 to 3 have
     # no downloadable documents and must be skipped without ending the scan.
     stop = threading.Event()
     logs = []
@@ -138,8 +138,8 @@ def test_run_scraper_end_to_end(mock_site, stub_captcha, monkeypatch, tmp_path):
     rows = cur.fetchall()
     assert [r[0] for r in rows] == [f"2026_MOCK_30000{i}_1" for i in range(5)]
     assert rows[1][1:4] == ("Supply of LED street lights lot 1", "1,14,95,710", "Miscellaneous Works")
-    assert [r[4] for r in rows] == ["downloaded", "no_documents", "no_documents", "downloaded", "downloaded"]
+    assert [r[4] for r in rows] == ["downloaded", "no_documents", "no_documents", "no_documents", "downloaded"]
     zips = [f for _, _, files in os.walk(downloads_dir) for f in files if f.endswith(".zip")]
-    assert len(zips) == 3
+    assert len(zips) == 2
     cur.close()
     conn.close()
