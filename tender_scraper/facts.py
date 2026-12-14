@@ -1,10 +1,11 @@
-"""Key facts from each tender's documents, read by AI.
+"""Key facts from each tender's documents, read by an AI model (Gemini,
+Groq, whichever is set up; see llm.py).
 
 The portal's details page gives dates, EMD and value. What a supplier really
 needs to know before bidding (who is eligible, the turnover and experience
 asked for, how long the work takes, which documents to submit) is only in
 the PDFs. ``refresh_facts`` reads the text of each downloaded tender's
-documents and asks AI for those facts, then stores them on the tender:
+documents and asks the AI model for those facts, then stores them on the tender:
 
 - ``facts``: the full structured answer (JSON)
 - ``facts_summary``: one searchable paragraph
@@ -22,10 +23,9 @@ import psycopg2
 import psycopg2.extras
 
 from .config import DB_CONFIG
-from . import sectors
 
-# Text sent to AI per tender. 60,000 characters is about 15,000 tokens,
-# roughly 6 US cents per tender on AI Opus 5.5 (less on a smaller model).
+# Text sent per tender. 60,000 characters is about 15,000 tokens. Groq gets
+# less (llm.MAX_INPUT_CHARS) because of its free-tier limits.
 MAX_TEXT_CHARS = int(os.getenv("TENDER_FACTS_MAX_CHARS", "60000"))
 # Tenders read per run, so one scan never runs up a large bill by surprise.
 FACTS_PER_RUN = int(os.getenv("TENDER_FACTS_PER_RUN", "25"))
@@ -91,7 +91,7 @@ def document_files(tender_dir):
 
 def document_text(tender_dir, max_chars=MAX_TEXT_CHARS):
     """Text of the tender's documents, most important first, capped at
-    ``max_chars``. Each file is labelled so AI knows where text came from."""
+    ``max_chars``. Each file is labelled so the model knows where text came from."""
     parts, used = [], 0
     for path in document_files(tender_dir):
         text = re.sub(r"[ \t]+", " ", _file_text(path))
@@ -108,7 +108,7 @@ def document_text(tender_dir, max_chars=MAX_TEXT_CHARS):
 
 
 # --------------------------------------------------------------------------- #
-# Asking AI
+# Asking the AI model
 # --------------------------------------------------------------------------- #
 _SYSTEM_PROMPT = (
     "You read Indian government tender documents (NIT, RFP, bid documents from the "
@@ -148,13 +148,10 @@ def _facts_model():
 
 
 def llm_facts(tender, text, model=None):
-    """Ask AI for the facts of one tender. Returns a dict."""
-    import ai_provider
+    """Ask the configured AI provider (Gemini or Groq, see llm.py)
+    for the facts of one tender. Returns (dict, model name)."""
+    from . import llm
 
-    model = model or os.getenv("TENDER_LLM_MODEL", "ai-opus-5-5")
-    extra = {}
-    if "small" not in model:
-        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
     header = (
         f"Tender ID: {tender.get('tender_id')}\n"
         f"Title: {tender.get('title') or ''}\n"
@@ -163,18 +160,14 @@ def llm_facts(tender, text, model=None):
         f"product category: {tender.get('product_category') or ''}\n\n"
         "Documents:\n"
     )
-    client = ai_provider.AIProvider()
-    response = client.beta.messages.parse(
-        model=model,
-        max_tokens=8000,
-        system=_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": header + text}],
-        output_format=_facts_model(),
-        **extra,
-    )
-    if response.stop_reason == "refusal" or response.parsed_output is None:
-        raise RuntimeError(f"AI did not read this tender (stop reason: {response.stop_reason}).")
-    return response.parsed_output.model_dump(), getattr(response, "model", model)
+
+    def fit(provider):
+        limit = llm.MAX_INPUT_CHARS.get(provider)
+        return header + (text[:limit] if limit else text)
+
+    parsed, model_name = llm.structured(
+        _SYSTEM_PROMPT, header + text, _facts_model(), task="facts", max_tokens=8000, fit=fit)
+    return parsed.model_dump(), model_name
 
 
 def facts_summary(facts):
@@ -220,12 +213,13 @@ def _store(cur, tender_id, status, facts=None, model=None):
 def refresh_facts(logger=None, limit=FACTS_PER_RUN, extract=None):
     """Read facts for downloaded tenders that have none yet.
 
-    ``extract(tender, text)`` defaults to AI; tests pass a stub. Returns
+    ``extract(tender, text)`` defaults to the AI provider; tests pass a stub. Returns
     {"read": n, "no_text": n, "failed": n}.
     """
     counts = {"read": 0, "no_text": 0, "failed": 0}
     if extract is None:
-        if not sectors.llm_available():
+        from . import llm
+        if not llm.available("facts"):
             return counts
         extract = llm_facts
     conn = psycopg2.connect(**DB_CONFIG)

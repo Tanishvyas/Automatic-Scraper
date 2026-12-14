@@ -86,7 +86,7 @@ export default function TenderDrawer({ id, onClose }: { id: string; onClose: () 
                 <p className="muted small">
                   {t.facts_status === "no_text"
                     ? "The documents are scanned images, so the AI couldn't read them."
-                    : "Key facts appear here once the AI reads this tender's documents (needs a AI credential)."}
+                    : "Key facts appear here once the AI reads this tender's documents (needs GEMINI_API_KEY or GROQ_API_KEY)."}
                 </p>
               </section>
             )}

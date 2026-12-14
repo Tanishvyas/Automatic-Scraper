@@ -6,8 +6,9 @@ need work, so it runs after every scan and from the dashboard button.
 Steps, in order:
 1. Typed copies of the portal's text fields: EMD as a number, dates as dates.
 2. Title embeddings for meaning-based search (local model, free).
-3. A sector for every tender: AI when a credential is set, otherwise the
-   most similar AI-labelled tenders, otherwise keyword rules.
+3. A sector for every tender: an AI model (Gemini or Groq, see
+   llm.py) when a key is set, otherwise the most similar AI-labelled
+   tenders, otherwise keyword rules.
 4. Key facts from the downloaded documents (AI only, see facts.py).
 5. Saved searches: record and email new matches (alerts.py).
 """

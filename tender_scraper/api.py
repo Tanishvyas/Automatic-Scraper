@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine
 
-from . import alerts, enrich, facts, portal, sectors, semantic
+from . import alerts, enrich, facts, llm, portal, sectors, semantic
 from .config import DB_CONFIG, DOWNLOAD_DIR, FILE_SERVER_HOST, FILE_SERVER_PORT
 from .controller import DEFAULT_SCAN_SETTINGS, get_controller
 from .db import (
@@ -40,9 +40,10 @@ from .maintenance import delete_tender_records
 from .search import CLOSING_WINDOWS, EMD_BANDS, filter_tenders
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+NO_AI_KEY = "No AI model is set up. Add GEMINI_API_KEY or GROQ_API_KEY to .env and restart."
 AUTO_INTERVALS = [15, 30, 60, 120, 240, 360]
 ARCHIVE_EXTENSIONS = {".rar", ".7z", ".zip"}
-SOURCE_LABELS = {"llm": "AI", "similar": "Similar tenders", "rules": "Keywords"}
+SOURCE_LABELS = {"llm": "AI model", "similar": "Similar tenders", "rules": "Keywords"}
 
 # Columns never sent to the browser (large or internal).
 HIDDEN_COLUMNS = {"embedding", "embedding_model"}
@@ -261,6 +262,9 @@ def meta():
         "sectors": sectors.SECTORS,
         "auto_intervals": AUTO_INTERVALS,
         "llm_available": sectors.llm_available(),
+        "ai_sectors": llm.describe("sectors"),
+        "ai_facts": llm.describe("facts"),
+        "facts_available": llm.available("facts"),
         "embeddings_available": semantic.embeddings_available(),
         "file_server": file_url("", is_dir=True),
     }
@@ -532,12 +536,12 @@ def unpack(path: str = Body(..., embed=True)):
 
 
 # --------------------------------------------------------------------------- #
-# Document facts (read by AI) and saved searches
+# Document facts (read by the AI model) and saved searches
 # --------------------------------------------------------------------------- #
 @app.post("/api/facts/refresh")
 def facts_refresh():
-    if not sectors.llm_available():
-        raise HTTPException(status_code=400, detail="AI is not set up (AI_PROVIDER_API_KEY).")
+    if not llm.available("facts"):
+        raise HTTPException(status_code=400, detail=NO_AI_KEY)
     log = get_controller().log
     started = jobs.start("Reading document facts", lambda: facts.refresh_facts(log))
     if not started:
@@ -649,7 +653,7 @@ def ai_enrich():
 @app.post("/api/ai/relabel")
 def ai_relabel():
     if not sectors.llm_available():
-        raise HTTPException(status_code=400, detail="AI is not set up (AI_PROVIDER_API_KEY).")
+        raise HTTPException(status_code=400, detail=NO_AI_KEY)
     log = get_controller().log
 
     def relabel():
