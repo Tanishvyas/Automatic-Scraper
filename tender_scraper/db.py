@@ -78,6 +78,18 @@ def init_db():
         cur.execute("ALTER TABLE tenders ALTER COLUMN last_seen_at SET DEFAULT NOW()")
         cur.execute("ALTER TABLE tenders ALTER COLUMN last_seen_at SET NOT NULL")
 
+        # Search and categorization fields, filled in by tender_scraper.enrich.
+        # The portal's text values stay untouched; these are derived copies.
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS emd_value NUMERIC")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS published_at TIMESTAMP")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS closes_at TIMESTAMP")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS sector VARCHAR")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS sector_source VARCHAR")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS embedding REAL[]")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS embedding_model VARCHAR")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_tenders_sector ON tenders (sector)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_tenders_closes_at ON tenders (closes_at)")
+
         cur.execute("""
             CREATE TABLE IF NOT EXISTS tender_documents (
                 id SERIAL PRIMARY KEY,

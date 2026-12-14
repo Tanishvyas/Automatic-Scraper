@@ -17,6 +17,8 @@ from .db import (
 )
 from .downloads import migrate_extract_existing, reconcile_existing_downloads
 from .duplicates import find_tender_duplicate_candidates
+from . import enrich, sectors, semantic
+from .search import CLOSING_WINDOWS, EMD_BANDS, filter_tenders
 from .expiry import cleanup_expired_tenders
 from .file_server import start_file_server
 from .maintenance import delete_tender_records
@@ -127,10 +129,50 @@ def render_sidebar(controller, auto_removed):
         st.caption(f"Auto-purge runs on every refresh (removed {auto_removed} this load).")
 
         st.markdown("---")
+        render_ai_controls()
+
+        st.markdown("---")
         st.subheader("Live Console")
         logs = controller.get_logs()
         display_text = "\n".join(logs[-25:]) if logs else "Idle. Press Start to begin."
         st.code(display_text, language="text")
+
+
+def render_ai_controls():
+    """Sidebar status and buttons for categorization and smart search."""
+    st.subheader("AI Categories & Search")
+    llm_on = sectors.llm_available()
+    embed_on = semantic.embeddings_available()
+    st.caption(
+        ("Categories: Claude" if llm_on else "Categories: local only (set ANTHROPIC_API_KEY for Claude)")
+        + " · "
+        + ("Smart search: on" if embed_on else "Smart search: off (pip install sentence-transformers)")
+    )
+    st.caption("New tenders are categorized and indexed after every scan.")
+    if st.button("Categorize & index now", width="stretch", key="ai_enrich_now"):
+        with st.spinner("Categorizing and indexing tenders..."):
+            messages = []
+            summary = enrich.run_enrichment(messages.append)
+        sec = summary.get("sectors") or {}
+        st.success(
+            f"Indexed {summary.get('embedded') or 0} tender(s); categorized "
+            f"{sum(sec.values()) if sec else 0} ({sec.get('llm', 0)} by Claude)."
+        )
+        for message in messages:
+            if "failed" in message or "stopped" in message or "off" in message:
+                st.warning(message.strip())
+    if llm_on and st.button("Re-check local categories with Claude", width="stretch", key="ai_relabel"):
+        with st.spinner("Asking Claude to categorize tenders that were labelled locally..."):
+            enrich.reset_sectors("rules")
+            enrich.reset_sectors("similar")
+            summary = enrich.run_enrichment()
+        sec = summary.get("sectors") or {}
+        st.success(f"Re-categorized {sum(sec.values()) if sec else 0} tender(s).")
+
+
+@st.cache_data(show_spinner=False, max_entries=200)
+def _query_embedding(query):
+    return semantic.embed_texts([query], is_query=True)[0]
 
 
 def load_tenders():
@@ -169,34 +211,69 @@ def render_dashboard(df):
 
         st.markdown("---")
 
-        search_query = st.text_input(" Search Database (Title, ID, or Reference)")
-        org_list = ["All"] + sorted(df['organisation_chain'].dropna().unique().tolist())
-        selected_org = st.selectbox(" Filter by Organization", org_list)
+        has_embeddings = "embedding" in df.columns and df["embedding"].notna().any()
+        smart_ready = has_embeddings and semantic.embeddings_available()
 
-        filtered_df = df.copy()
-
-        if search_query:
-            search_mask = (
-                filtered_df['title'].str.contains(search_query, case=False, na=False) |
-                filtered_df['tender_id'].str.contains(search_query, case=False, na=False) |
-                filtered_df['reference_number'].str.contains(search_query, case=False, na=False)
+        search_col, smart_col = st.columns([4, 1])
+        with search_col:
+            search_query = st.text_input(
+                " Search tenders",
+                placeholder="Describe what you supply, e.g. solar street lights, or type a tender ID",
             )
-            filtered_df = filtered_df[search_mask]
+        with smart_col:
+            smart = st.toggle(
+                "Smart search", value=smart_ready, disabled=not smart_ready,
+                help="Matches by meaning, not just exact words. Run 'Categorize & index now' first.",
+            )
 
-        if selected_org != "All":
-            filtered_df = filtered_df[filtered_df['organisation_chain'] == selected_org]
+        f1, f2, f3, f4, f5 = st.columns(5)
+        org_list = ["All"] + sorted(df['organisation_chain'].dropna().unique().tolist())
+        selected_org = f1.selectbox(" Organization", org_list)
+        sector_options = [s for s in sectors.SECTORS if "sector" in df.columns and (df["sector"] == s).any()]
+        selected_sectors = f2.multiselect(" Sector", sector_options)
+        category_options = ["All"]
+        if "tender_category" in df.columns:
+            category_options += sorted(c for c in df["tender_category"].dropna().unique() if c != "N/A")
+        selected_category = f3.selectbox(" Portal category", category_options)
+        closing = f4.selectbox(" Closing", list(CLOSING_WINDOWS))
+        emd_band = f5.selectbox(" EMD", list(EMD_BANDS))
+
+        strictness = 0.55
+        if smart and search_query:
+            strictness = st.slider(
+                "Match strictness", 0.40, 0.80, 0.55, 0.01,
+                help="Lower shows more loosely related tenders; higher shows only close matches.",
+            )
+
+        query_embedding = None
+        if smart and search_query.strip():
+            try:
+                query_embedding = _query_embedding(search_query.strip())
+            except Exception as exc:
+                st.warning(f"Smart search unavailable, using exact words: {exc}")
+
+        filtered_df = filter_tenders(
+            df, search_query, smart, selected_org, selected_sectors, selected_category,
+            closing, emd_band, strictness, query_embedding,
+        )
+        st.caption(f"Showing {len(filtered_df)} of {len(df)} tenders.")
 
         display_columns = [c for c in [
-            "tender_id", "reference_number", "published_date", "title",
-            "organisation_chain", "emd_amount", "tender_type",
-            "bid_submission_end_date", "first_seen_at", "download_status", "pdf_url"
-        ] if c in filtered_df.columns]
+            "match_score", "tender_id", "title", "sector", "organisation_chain",
+            "emd_value", "closes_at", "tender_category", "tender_type", "reference_number",
+            "published_date", "first_seen_at", "download_status", "pdf_url"
+        ] if c in filtered_df.columns and not (c == "match_score" and query_embedding is None)]
 
         st.dataframe(
             filtered_df[display_columns],
             width="stretch",
             hide_index=True,
             column_config={
+                "match_score": st.column_config.NumberColumn("Match", format="%.2f"),
+                "sector": "Sector",
+                "emd_value": st.column_config.NumberColumn("EMD (₹)", format="%,.0f"),
+                "closes_at": st.column_config.DatetimeColumn("Closes", format="YYYY-MM-DD HH:mm"),
+                "tender_category": "Portal Category",
                 "tender_id": "Tender ID",
                 "reference_number": "Reference No.",
                 "published_date": "Published",
@@ -210,6 +287,16 @@ def render_dashboard(df):
                 "pdf_url": st.column_config.LinkColumn("PDFs", display_text=" Open"),
             },
         )
+
+        if "sector" in df.columns and df["sector"].notna().any():
+            with st.expander(" Tenders by sector"):
+                counts = df["sector"].fillna("Not yet categorized").value_counts()
+                st.bar_chart(counts, horizontal=True)
+                if "sector_source" in df.columns:
+                    sources = df["sector_source"].map(
+                        {"llm": "Claude", "similar": "Similar tenders", "rules": "Keywords"}
+                    ).fillna("Not yet").value_counts()
+                    st.caption("Categorized by: " + ", ".join(f"{k} {v}" for k, v in sources.items()))
 
         with st.expander(" Recently detected tenders (last 7 days)"):
             if "first_seen_at" in df.columns:

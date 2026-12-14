@@ -8,6 +8,7 @@ from datetime import datetime
 import streamlit as st
 
 from .db import finish_scrape_run, init_db, start_scrape_run
+from .enrich import run_enrichment
 from .scraper import run_scraper
 
 # --------------------------------------------------------------------------- #
@@ -151,6 +152,13 @@ class ScraperController:
                     finish_scrape_run(run_id, status, new_count, error_message)
                 except Exception as exc:
                     self.log(f" Could not update scan history: {exc}")
+            # Categorize and index whatever this scan saved, even after a crash
+            # or Stop, so new tenders are searchable straight away.
+            try:
+                self.log(" Categorizing and indexing tenders for search...")
+                run_enrichment(self.log)
+            except Exception as exc:
+                self.log(f" AI enrichment failed: {exc}")
             with self._state_lock:
                 self._active = False
                 self.last_finished_at = datetime.now()
