@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { ago } from "./format";
-import { Icon } from "./ui";
+import { Icon, Segmented } from "./ui";
+import { useTheme } from "./theme";
 import TendersPage from "./pages/Tenders";
 import ScannerPage from "./pages/Scanner";
 import InsightsPage from "./pages/Insights";
@@ -61,42 +62,64 @@ export default function App() {
     window.location.hash = `#/${id}`;
   };
 
+  const [theme, setTheme] = useTheme();
+  const [showTop, setShowTop] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setShowTop(window.scrollY > 500);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const scanLine = running
+    ? (status.data?.logs.at(-1) ?? "").replace(/^\[[^\]]+\]\s*/, "").slice(0, 90)
+    : status.data?.auto.enabled && status.data.auto.next_run
+      ? `Next check ${new Date(status.data.auto.next_run).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+      : status.data?.last_run
+        ? `Last scan ${ago(status.data.last_run.finished_at || status.data.last_run.started_at)}, ${status.data.last_run.new_tender_count} new`
+        : "No scans yet";
+
   return (
-    <div className="shell">
-      <aside className="sidebar">
+    <div className="app">
+      <button className={`band${running ? " is-running" : ""}`} onClick={() => go("scanner")} title="Open the scanner">
+        <span className={`pulse${running ? " on" : ""}`} />
+        <strong>{running ? "Scanning portals" : status.isError ? "Server offline" : "Scanner idle"}</strong>
+        <span className="band-sub">{scanLine}</span>
+      </button>
+
+      <header className="topbar">
         <div className="brand">
-          <div className="brand-mark">T</div>
+          <svg className="brand-mark" viewBox="0 0 52 52" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden="true">
+            <rect x="2" y="18" width="16" height="16" rx="3" /><rect x="2" y="34" width="16" height="16" rx="3" />
+            <rect x="18" y="34" width="16" height="16" rx="3" /><rect x="30" y="2" width="18" height="18" rx="3" />
+          </svg>
           <div>
             <div className="brand-name">Tender Command</div>
             <div className="brand-sub">CPPP data center</div>
           </div>
         </div>
-        <nav className="nav">
-          {PAGES.map((p) => (
-            <button key={p.id} className={`nav-item${page === p.id ? " is-active" : ""}`} onClick={() => go(p.id)}>
-              <Icon name={p.icon} />
-              <span>{p.label}</span>
-              {p.id === "saved" && newMatches > 0 && <span className="nav-badge">{newMatches}</span>}
-              {p.id === "scanner" && running && <span className="live-dot" title="Scanning" />}
-            </button>
-          ))}
-        </nav>
-        <button className={`scan-widget${running ? " is-running" : ""}`} onClick={() => go("scanner")}>
-          <div className="scan-widget-row">
-            <span className={`pulse${running ? " on" : ""}`} />
-            <strong>{running ? "Scanning portals" : status.isError ? "Server offline" : "Scanner idle"}</strong>
-          </div>
-          <div className="scan-widget-sub">
-            {running
-              ? (status.data?.logs.at(-1) ?? "").replace(/^\[[^\]]+\]\s*/, "").slice(0, 70)
-              : status.data?.auto.enabled && status.data.auto.next_run
-                ? `Next check ${new Date(status.data.auto.next_run).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
-                : status.data?.last_run
-                  ? `Last scan ${ago(status.data.last_run.finished_at || status.data.last_run.started_at)}, ${status.data.last_run.new_tender_count} new`
-                  : "No scans yet"}
-          </div>
-        </button>
-      </aside>
+        <Segmented
+          className="nav"
+          label="Pages"
+          value={page}
+          onChange={go}
+          options={PAGES.map((p) => ({
+            value: p.id,
+            label: p.label,
+            icon: p.icon,
+            extra: p.id === "saved" && newMatches > 0
+              ? <span className="nav-badge">{newMatches}</span>
+              : p.id === "scanner" && running ? <span className="live-dot" title="Scanning" /> : undefined,
+          }))}
+        />
+        <Segmented
+          className="theme"
+          label="Theme"
+          value={theme}
+          onChange={setTheme}
+          options={[{ value: "dark", label: "Dark", icon: "moon" }, { value: "beige", label: "Beige", icon: "sun" }]}
+        />
+      </header>
+
       <main className="main">
         {status.isError && (
           <div className="banner banner-error">
@@ -109,6 +132,17 @@ export default function App() {
         {page === "insights" && <InsightsPage />}
         {page === "tools" && <ToolsPage />}
       </main>
+
+      <footer className="footer">
+        <span>Tender Command</span>
+        <span>Data from the Central Public Procurement Portal</span>
+      </footer>
+
+      {showTop && (
+        <button className="to-top" aria-label="Back to top" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>
+          <Icon name="up" size={18} />
+        </button>
+      )}
     </div>
   );
 }
