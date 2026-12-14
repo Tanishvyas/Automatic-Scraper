@@ -92,6 +92,36 @@ def init_db():
         cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS embedding_model VARCHAR")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_tenders_sector ON tenders (sector)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_tenders_closes_at ON tenders (closes_at)")
+        # Key facts read from the tender's documents (facts.py).
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS facts JSONB")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS facts_summary TEXT")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS facts_status VARCHAR")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS facts_model VARCHAR")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS facts_at TIMESTAMPTZ")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS min_turnover NUMERIC")
+        cur.execute("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS completion_months NUMERIC")
+        # Saved searches and the tenders each one has matched (alerts.py).
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS saved_searches (
+                id SERIAL PRIMARY KEY,
+                name VARCHAR NOT NULL,
+                query TEXT NOT NULL DEFAULT '',
+                filters JSONB NOT NULL DEFAULT '{}'::jsonb,
+                email VARCHAR,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                last_checked_at TIMESTAMPTZ
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS saved_search_hits (
+                search_id INTEGER NOT NULL REFERENCES saved_searches(id) ON DELETE CASCADE,
+                tender_id VARCHAR NOT NULL,
+                matched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                seen BOOLEAN NOT NULL DEFAULT FALSE,
+                emailed BOOLEAN NOT NULL DEFAULT FALSE,
+                PRIMARY KEY (search_id, tender_id)
+            )
+        """)
 
         cur.execute("""
             CREATE TABLE IF NOT EXISTS tender_documents (

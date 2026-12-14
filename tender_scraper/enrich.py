@@ -8,6 +8,8 @@ Steps, in order:
 2. Title embeddings for meaning-based search (local model, free).
 3. A sector for every tender: AI when a credential is set, otherwise the
    most similar AI-labelled tenders, otherwise keyword rules.
+4. Key facts from the downloaded documents (AI only, see facts.py).
+5. Saved searches: record and email new matches (alerts.py).
 """
 
 import re
@@ -18,7 +20,7 @@ import psycopg2.extras
 
 from .config import DB_CONFIG
 from .expiry import parse_dt
-from . import sectors, semantic
+from . import facts, sectors, semantic
 
 LLM_BATCH_SIZE = 40
 EMBED_BATCH_SIZE = 256
@@ -211,6 +213,8 @@ def run_enrichment(logger=None):
         ("typed", refresh_typed_fields),
         ("embedded", lambda: refresh_embeddings(logger)),
         ("sectors", lambda: refresh_sectors(logger)),
+        ("facts", lambda: facts.refresh_facts(logger)),
+        ("alerts", lambda: _check_alerts(logger)),
     ):
         try:
             summary[name] = step()
@@ -223,7 +227,19 @@ def run_enrichment(logger=None):
             f" Categorized {sum(sec.values())} tender(s): {sec['llm']} by AI, "
             f"{sec['similar']} by similarity, {sec['rules']} by keywords."
         ))
+    fc = summary.get("facts") or {}
+    if any(fc.values()):
+        _log(logger, (
+            f" Read document facts for {fc['read']} tender(s)"
+            + (f"; {fc['no_text']} had no readable text (scanned)" if fc["no_text"] else "")
+            + (f"; {fc['failed']} failed" if fc["failed"] else "") + "."
+        ))
     return summary
+
+
+def _check_alerts(logger):
+    from . import alerts
+    return alerts.check_saved_searches(logger)
 
 
 def _log(logger, message):
