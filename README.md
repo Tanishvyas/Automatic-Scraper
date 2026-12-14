@@ -15,6 +15,8 @@ streamlit run app.py
 
 PostgreSQL must be running and the database named in `.env` must exist. The app creates its tables on start. `pytesseract` also needs the Tesseract program installed on your system.
 
+Tenders often pack their price bid (BOQ) as a `.rar` inside the document bundle. The scraper unpacks every `.rar`, `.7z` and nested `.zip` into a folder of the same name next to it (`PriceBid.rar` becomes `PriceBid/`), and clicking the archive in the document listing opens that folder. On macOS the built-in `bsdtar` handles most RAR files. For the older "solid" RAR 4 kind it cannot read, install unar: `brew install unar`.
+
 ## Files
 
 | File | Purpose |
