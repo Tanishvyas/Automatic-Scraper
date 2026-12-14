@@ -182,15 +182,19 @@ def llm_sectors(rows, model=None):
         )
     prompt = "Sectors: " + "; ".join(SECTORS) + "\n\nTenders:\n" + "\n".join(lines)
 
+    model = model or os.getenv("TENDER_LLM_MODEL", "claude-opus-5-5")
+    extra = {}
+    if "haiku" not in model:
+        # Retry on another model if this one declines; Haiku has no server-side fallback.
+        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
     client = anthropic.Anthropic()
     response = client.beta.messages.parse(
-        model=model or os.getenv("TENDER_LLM_MODEL", "claude-opus-5-5"),
+        model=model,
         max_tokens=16000,
         system=_SYSTEM_PROMPT,
         messages=[{"role": "user", "content": prompt}],
         output_format=SectorBatch,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+        **extra,
     )
     if response.stop_reason == "refusal" or response.parsed_output is None:
         raise RuntimeError(f"Claude did not label this batch (stop reason: {response.stop_reason}).")
