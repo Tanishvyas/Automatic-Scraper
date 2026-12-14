@@ -1,13 +1,26 @@
-"""Entry point: ``streamlit run app.py``.
+"""Entry point: ``python app.py`` starts the dashboard at http://localhost:8000.
 
-The app itself lives in the ``tender_scraper`` package. Streamlit reruns this
-file on every interaction, and each rerun renders the page through ``main()``.
+The web server (FastAPI) lives in ``tender_scraper/api.py`` and serves the
+React app built from ``frontend/`` into ``tender_scraper/web/``.
+Set APP_PORT to use another port, or APP_OPEN_BROWSER=false to not open a tab.
 """
 
-import streamlit as st
+import os
+import threading
+import webbrowser
 
-from tender_scraper.ui import main
+import uvicorn
 
-st.set_page_config(page_title="Tender Scraper & Dashboard", layout="wide")
+HOST = os.getenv("APP_HOST", "127.0.0.1")
+PORT = int(os.getenv("APP_PORT", "8000"))
 
-main()
+
+def _open_browser():
+    if os.getenv("APP_OPEN_BROWSER", "true").strip().lower() not in ("0", "false", "no", "off"):
+        threading.Timer(1.5, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()
+
+
+if __name__ == "__main__":
+    print(f"Tender dashboard: http://localhost:{PORT}  (Ctrl+C to stop)")
+    _open_browser()
+    uvicorn.run("tender_scraper.api:app", host=HOST, port=PORT, log_level="warning")

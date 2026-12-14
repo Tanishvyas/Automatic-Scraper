@@ -17,9 +17,21 @@ CLOSING_WINDOWS = {"Any time": None, "Next 3 days": 3, "Next 7 days": 7, "Next 1
 
 def filter_tenders(df, query="", smart=True, org="All", sector_choice=None,
                    portal_category="All", closing="Any time", emd_band="Any",
-                   strictness=0.55, query_embedding=None, now=None):
-    """Apply the dashboard's search box and filters to the tender table."""
+                   strictness=0.55, query_embedding=None, now=None,
+                   my_turnover=None, max_months=None):
+    """Apply the dashboard's search box and filters to the tender table.
+
+    ``my_turnover`` (rupees) keeps tenders whose required turnover is at most
+    that, and ``max_months`` those that must be finished within that many
+    months. Tenders whose documents don't state the figure are kept.
+    """
     out = df.copy()
+    if my_turnover and "min_turnover" in out.columns:
+        need = pd.to_numeric(out["min_turnover"], errors="coerce")
+        out = out[need.isna() | (need <= float(my_turnover))]
+    if max_months and "completion_months" in out.columns:
+        months = pd.to_numeric(out["completion_months"], errors="coerce")
+        out = out[months.isna() | (months <= float(max_months))]
     if org != "All":
         out = out[out["organisation_chain"] == org]
     if sector_choice:
