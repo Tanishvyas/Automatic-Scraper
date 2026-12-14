@@ -13,9 +13,9 @@ const tenders = Array.from({length: TOTAL}, (_, i) => ({
   org: `Mock Corporation||Unit ${i % 3}`,
   // Tender 1 has no documents yet, tender 2 shows a link that does nothing,
   // tender 3's downloads open in the future.
-  docs: i === 1 ? 'none' : i === 2 ? 'dead' : i === 3 ? 'later' : 'zip',
+  docs: i === 1 ? 'none' : i === 2 ? 'dead' : i === 3 ? 'later' : i === 4 ? 'flaky' : 'zip',
 }));
-const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0, actions: 0, gates: 0};
+const state = {form: {}, results: null, page: 0, size: 10, selected: null, searches: 0, actions: 0, gates: 0, opens: {}};
 const CAPTCHA_SRC = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAAAeCAAAAAD/5VVWAAAAKElEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAeDZC2gABCdvAbQAAAABJRU5ErkJggg==";
 // Like the real portal, every few page views a "Maximum limit reached"
 // CAPTCHA popup appears and the click that caused it is dropped.
@@ -76,7 +76,14 @@ function renderDetails() {
       ${pair('Product Category', 'Miscellaneous Works')}${pair('Location', 'MTPS, DVC.')}${pair('Pincode', '722183')}
       ${pair('Published Date', '14-Dec-2026 06:00 PM')}${pair('Bid Submission End Date', '04-Jan-2027 03:00 PM')}
       ${pair('Bid Opening Date', '05-Jan-2027 03:30 PM')}${pair('Document Download / Sale Start Date', t.docs === 'later' ? '01-Jan-2099 10:00 AM' : '14-Dec-2026 06:30 PM')}${pair('Work Description', t.title)}
-      </tbody></table>${t.docs === 'none' ? '' : '<div class="zip-text-content"><span class="zip-main-text">Download as zip file</span></div>'}`;
+      </tbody></table>
+      <div class="tenderDoc">
+        <div class="mb-1"><span>NIT Document</span>
+          <table><tr><td><a class="doc-download-link"><span class="doc-name" data-file="nit.pdf">Tendernotice_1.pdf</span></a></td></tr></table></div>
+        <div class="mb-1"><span>Work Item Documents</span>
+          ${t.docs === 'none' ? '' : '<div class="zip-text-content"><a class="zip-download-btn"><span class="zip-main-text">Download as zip file</span></a></div>'}
+          <table><tr><td><a class="doc-download-link"><span class="doc-name" data-file="nit.pdf">NIT.pdf</span></a></td></tr></table></div>
+      </div>`;
   };
 }
 function route() { location.hash === '#/TenderInfoDetails' ? renderDetails() : renderSearch(); }
@@ -99,11 +106,19 @@ document.addEventListener('click', e => {
     if (!state.form['Tender Type'] || !document.querySelector('#app #captcha').value || limited()) return;
     state.searches += 1; state.results = tenders.slice(); state.page = 0; renderSearch();
   } else if (el.id === 'next') { if (limited()) return; if ((state.page + 1) * state.size < state.results.length) { state.page += 1; renderSearch(); } }
-  else if (el.matches('.view')) { if (limited()) return; state.selected = el.dataset.id; location.hash = '#/TenderInfoDetails'; }
-  else if (el.matches('.zip-main-text')) {
-    if (tenders.find(x => x.id === state.selected).docs === 'dead') return;
+  else if (el.matches('.view')) { if (limited()) return; state.selected = el.dataset.id;
+    state.opens[el.dataset.id] = (state.opens[el.dataset.id] || 0) + 1; location.hash = '#/TenderInfoDetails'; }
+  else if (el.matches('.zip-main-text, .doc-name')) {
+    const t = tenders.find(x => x.id === state.selected);
+    if (t.docs === 'dead' || t.docs === 'none' && el.matches('.zip-main-text')) return;
+    if (el.matches('.doc-name')) {
+      // Tender 4's notice fails until its page has been opened a second time,
+      // like a download whose CAPTCHA kept failing.
+      if (t.docs === 'flaky' && (state.opens[t.id] || 0) < 2) return;
+    }
     const a = document.createElement('a');
-    a.href = 'tender_docs.zip'; a.download = `${state.selected}.zip`;
+    a.href = el.dataset.file || 'tender_docs.zip';
+    a.download = el.dataset.file ? el.textContent : `${state.selected}.zip`;
     document.body.appendChild(a); a.click();
   }
 });

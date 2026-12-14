@@ -32,6 +32,7 @@ def mock_site(tmp_path):
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("NIT.pdf", MINIMAL_PDF)
     (site / "tender_docs.zip").write_bytes(buf.getvalue())
+    (site / "nit.pdf").write_bytes(MINIMAL_PDF)
 
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(site))
     handler.log_message = lambda *a, **k: None
@@ -133,10 +134,14 @@ def test_run_scraper_end_to_end(mock_site, stub_captcha, monkeypatch, tmp_path):
     monkeypatch.setattr(scraper, "HEADLESS", True)
     monkeypatch.setattr(scraper.time, "sleep", lambda s: None)
     monkeypatch.setattr(scraper.random, "uniform", lambda a, b: 0)
+    monkeypatch.setattr(scraper, "MAX_DOWNLOAD_RETRIES", 2)
+    monkeypatch.setattr(scraper, "DOWNLOAD_WAIT_SECONDS", 2)
     monkeypatch.setitem(portal.PORTALS, "Mock portal", mock_site)
 
-    # Stop after five tenders so the test stays quick. Tenders 1 to 3 have
-    # no downloadable documents and must be skipped without ending the scan.
+    # Stop after five tenders so the test stays quick. Every tender has a
+    # notice PDF outside the zip. Tender 1 has no zip, tender 2's links do
+    # nothing, tender 3's downloads open later, and tender 4's notice fails
+    # until its page is reopened.
     stop = threading.Event()
     logs = []
 
@@ -154,8 +159,15 @@ def test_run_scraper_end_to_end(mock_site, stub_captcha, monkeypatch, tmp_path):
     rows = cur.fetchall()
     assert [r[0] for r in rows] == [f"2026_MOCK_30000{i}_1" for i in range(5)]
     assert rows[1][1:4] == ("Supply of LED street lights lot 1", "1,14,95,710", "Miscellaneous Works")
-    assert [r[4] for r in rows] == ["downloaded", "no_documents", "no_documents", "no_documents", "downloaded"]
-    zips = [f for _, _, files in os.walk(downloads_dir) for f in files if f.endswith(".zip")]
-    assert len(zips) == 2
+    assert [r[4] for r in rows] == ["downloaded", "downloaded", "no_documents", "no_documents", "downloaded"]
+    assert any("Reopening the tender page" in m for m in logs)
+    zips = sorted(os.path.join(root, f) for root, _, files in os.walk(downloads_dir)
+                  for f in files if f.endswith(".zip") and "temp_raw" not in root)
+    assert len(zips) == 3
+    for path in zips:  # Tenders 0 and 4: zip contents plus the notice.
+        if "300001" in path:
+            continue
+        with zipfile.ZipFile(path) as archive:
+            assert sorted(archive.namelist()) == ["NIT.pdf", "Tendernotice_1.pdf"], path
     cur.close()
     conn.close()

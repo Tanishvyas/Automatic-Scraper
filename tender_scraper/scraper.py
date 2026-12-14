@@ -60,19 +60,98 @@ def _close_portal_dialogs(page):
         pass
 
 
-def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR):
-    """Download, verify, and retry tender documents using the existing click flow.
+ZIP_SEL = ("span.zip-main-text, a[title='Download as zip file'], "
+           "a:has(img[src*='zip'])")
+DOC_SEL = "span.doc-name"
+# Seconds to wait for a file after each click.
+DOWNLOAD_WAIT_SECONDS = 25
+# How many times a tender is reopened to fetch documents that failed.
+MAX_TENDER_REOPENS = 3
 
-    CAPTCHA solving, returning to the triggering tender page, and normal link
-    clicks remain unchanged. Each document link gets a bounded retry budget; a
-    file is only counted after it has passed basic integrity checks.
+# Which downloads a tender page needs. "Download as zip file" only covers
+# the documents in its own section (Work Item Documents); documents in other
+# sections, such as the NIT Document, have to be downloaded one by one.
+_PLAN_JS = """() => {
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const zips = [...document.querySelectorAll('span.zip-main-text')].filter(visible);
+  const root = document.querySelector('.tenderDoc');
+  const covered = doc => zips.some(zip => {
+    let common = zip.parentElement;
+    while (common && !common.contains(doc)) common = common.parentElement;
+    return !!(common && root && common !== root && root.contains(common));
+  });
+  const docs = [...document.querySelectorAll('span.doc-name')].map((el, idx) => ({
+    idx, name: el.textContent.trim(), visible: visible(el), covered: covered(el)}));
+  return {zip: zips.length > 0, docs};
+}"""
+
+
+def _download_plan(page):
+    """[(key, label)] for every download this tender needs, plus the names of
+    the documents the zip should contain."""
+    try:
+        info = page.evaluate(_PLAN_JS)
+    except Exception:
+        info = {"zip": False, "docs": []}
+    items, in_zip = [], []
+    if info.get("zip"):
+        items.append(("zip", "zip file"))
+    for doc in info.get("docs", []):
+        if not doc.get("visible"):
+            continue
+        if info.get("zip") and doc.get("covered"):
+            in_zip.append(doc["name"])
+        else:
+            items.append((f"doc:{doc['idx']}:{doc['name']}", doc["name"] or f"document {doc['idx'] + 1}"))
+    return items, in_zip
+
+
+def _link_for(page, key):
+    if key == "zip":
+        return page.locator(ZIP_SEL).first
+    return page.locator(DOC_SEL).nth(int(key.split(":")[1]))
+
+
+def _bundle(files, zip_path):
+    """Write every file into one zip; files that are zips are unpacked into it."""
+    seen = set()
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path in files:
+            if path.lower().endswith(".zip"):
+                with zipfile.ZipFile(path) as inner:
+                    for member in inner.infolist():
+                        if member.is_dir() or member.filename in seen:
+                            continue
+                        seen.add(member.filename)
+                        bundle.writestr(member.filename, inner.read(member))
+            else:
+                name = os.path.basename(path)
+                if name not in seen:
+                    seen.add(name)
+                    bundle.write(path, name)
+
+
+def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR, state=None):
+    """Download every document of the open tender, with CAPTCHA solving.
+
+    ``state`` carries progress between calls for the same tender: when some
+    files fail, the caller reopens the tender page and calls again, and only
+    the missing files are fetched. Returns (count, tender_dir, pdf_url) once
+    everything is saved, (NO_DOCUMENTS, tender_dir, None) when the portal
+    offers nothing yet, or (0, tender_dir, None) while files are missing
+    (``state["missing"]`` names them).
     """
+    state = state if state is not None else {}
+    state.setdefault("done", set())
+    state.setdefault("files", [])
     safe_org = "".join(c for c in org_name if c.isalnum() or c in (' ', '_', '-')).strip()
     safe_id = "".join(c for c in tender_id if c.isalnum() or c in ('_', '-'))
     tender_dir = os.path.join(base_dir, safe_org, safe_id)
     os.makedirs(tender_dir, exist_ok=True)
     temp_dir = os.path.join(tender_dir, "temp_raw")
     os.makedirs(temp_dir, exist_ok=True)
+    first_call = not state["done"] and not state.get("calls")
+    state["calls"] = state.get("calls", 0) + 1
 
     collected = []
     started = []
@@ -84,8 +163,8 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
             suggested = download.suggested_filename or f"document_{len(collected) + 1}"
             name = os.path.basename(str(suggested).replace("\\", "/")).strip() or f"document_{len(collected) + 1}"
             filepath = os.path.join(temp_dir, name)
-            # Preserve separate files if different links have the same filename.
-            if filepath in collected or os.path.exists(filepath):
+            # Keep separate files when different links share a filename.
+            if os.path.exists(filepath):
                 stem, extension = os.path.splitext(name)
                 suffix = 2
                 while os.path.exists(os.path.join(temp_dir, f"{stem}_{suffix}{extension}")):
@@ -109,155 +188,115 @@ def download_documents(page, tender_id, org_name, logger, base_dir=DOWNLOAD_DIR)
                 except OSError:
                     pass
 
+    def _on_details_page():
+        # The portal is a single-page app: reloading the URL would lose the
+        # tender, so only carry on while its details are on screen.
+        try:
+            return page.get_by_text("Tender Details").first.is_visible()
+        except Exception:
+            return False
+
     context = page.context
     context.on("download", _on_download)
     try:
-        zip_sel = ("span.zip-main-text, a[title='Download as zip file'], "
-                   "a:has(img[src*='zip'])")
-        pdf_sel = "span.doc-name, a:has-text('.pdf'), a[href$='.pdf']"
-
-        if portal.documents_unavailable(page, zip_sel, pdf_sel):
+        if portal.documents_unavailable(page, ZIP_SEL, DOC_SEL + ", a:has-text('.pdf'), a[href$='.pdf']"):
             logger(f"    No documents published yet for {tender_id}; will check again next scan.")
             shutil.rmtree(temp_dir, ignore_errors=True)
             return NO_DOCUMENTS, tender_dir, None
 
-        try:
-            use_zip = page.locator(zip_sel).first.count() > 0 and page.locator(zip_sel).first.is_visible()
-        except Exception:
-            use_zip = False
+        items, in_zip = _download_plan(page)
+        todo = [(key, label) for key, label in items if key not in state["done"]]
+        if first_call:
+            logger(f"Downloading {len(items)} item(s) for {tender_id}: "
+                   + ", ".join(label for _, label in items) + " (CAPTCHA for each)...")
+        state["expected_in_zip"] = in_zip
 
-        if use_zip:
-            logger(f"Downloading ZIP bundle for {tender_id} (captcha may appear)...")
-            triggers = ["zip"]
-        else:
-            n_pdf = len(page.locator(pdf_sel).all())
-            logger(f"Downloading {n_pdf} document(s) for {tender_id} (captcha may appear)...")
-            triggers = list(range(n_pdf))
-
-        def _on_details_page():
-            # The portal is a single-page app: reloading the tender's URL would
-            # lose it, so only carry on while its details are still on screen.
-            try:
-                return page.locator(zip_sel if use_zip else pdf_sel).first.is_visible()
-            except Exception:
-                return False
-
-        for idx, trig in enumerate(triggers):
-            downloaded = False
+        for key, label in todo:
+            got = False
             for attempt in range(1, MAX_DOWNLOAD_RETRIES + 1):
                 before = len(collected)
+                if not _on_details_page():
+                    logger("    The tender page closed; reopening it to finish.")
+                    break
                 try:
-                    if not _on_details_page():
-                        logger("    The tender page closed; skipping its remaining downloads.")
-                        break
-
-                    link = (page.locator(zip_sel).first if trig == "zip"
-                            else page.locator(pdf_sel).nth(trig))
+                    _close_portal_dialogs(page)
                     try:
-                        link.click(timeout=15000)
+                        _link_for(page, key).click(timeout=15000)
                     except Exception:
-                        pass  # A download/navigation may interrupt the click.
+                        pass  # A download may interrupt the click.
                     page.wait_for_timeout(1500)
 
-                    # The click may open the CAPTCHA download dialog.
                     captcha_seen = _captcha_on_any_page(page)
-                    captcha_handled = _solve_captcha_anywhere(
-                        page, logger, stop_check=lambda: len(collected) > before
-                    )
+                    _solve_captcha_anywhere(page, logger, stop_check=lambda: len(collected) > before)
 
-                    # If CAPTCHA solving cleared the gate without starting the
-                    # download, click the same link once more.
-                    if captcha_handled and len(collected) == before and _on_details_page():
-                        link = (page.locator(zip_sel).first if trig == "zip"
-                                else page.locator(pdf_sel).nth(trig))
-                        try:
-                            link.click(timeout=15000)
-                        except Exception:
-                            pass
-                        page.wait_for_timeout(1500)
-                        _solve_captcha_anywhere(
-                            page, logger, stop_check=lambda: len(collected) > before
-                        )
-                    _close_portal_dialogs(page)
-
-                    # No CAPTCHA and no file on the first click: the portal has
-                    # downloads switched off for this tender, so don't keep trying.
-                    if attempt == 1 and not captcha_seen and not started:
+                    # No CAPTCHA and no file on the very first click: the
+                    # portal has downloads switched off for this tender.
+                    if first_call and attempt == 1 and key == items[0][0] and not captcha_seen and not started:
                         page.wait_for_timeout(5000)
                         if not started and not _captcha_on_any_page(page):
                             logger(f"    Download is not enabled for {tender_id} yet; will check again next scan.")
                             shutil.rmtree(temp_dir, ignore_errors=True)
                             return NO_DOCUMENTS, tender_dir, None
 
-                    deadline = time.time() + 25
+                    deadline = time.time() + DOWNLOAD_WAIT_SECONDS
                     while len(collected) == before and time.time() < deadline:
-                        _solve_captcha_anywhere(
-                            page, logger, stop_check=lambda: len(collected) > before
-                        )
+                        if _captcha_on_any_page(page):
+                            _solve_captcha_anywhere(page, logger, stop_check=lambda: len(collected) > before)
                         page.wait_for_timeout(500)
-
-                    if len(collected) > before:
-                        downloaded = True
-                        break
-                    logger(
-                        f"    Item {idx + 1}/{len(triggers)} did not produce a verified file "
-                        f"(attempt {attempt}/{MAX_DOWNLOAD_RETRIES})."
-                    )
                 except Exception as e:
-                    logger(
-                        f"   item {idx + 1} attempt {attempt}/{MAX_DOWNLOAD_RETRIES} error: {e}"
-                    )
+                    logger(f"   {label}: attempt {attempt}/{MAX_DOWNLOAD_RETRIES} error: {e}")
 
-            if not downloaded:
-                logger(
-                    f"    Item {idx + 1}/{len(triggers)} failed after "
-                    f"{MAX_DOWNLOAD_RETRIES} attempts."
-                )
+                if len(collected) > before:
+                    state["files"].extend(collected[before:])
+                    state["done"].add(key)
+                    got = True
+                    break
+                logger(f"    {label}: no file yet (attempt {attempt}/{MAX_DOWNLOAD_RETRIES}).")
+                _close_portal_dialogs(page)
+            if not got:
+                logger(f"    {label}: still missing after {MAX_DOWNLOAD_RETRIES} attempts.")
             time.sleep(random.uniform(1.0, 2.0))
 
-        if not collected:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        missing = [label for key, label in items if key not in state["done"]]
+        state["missing"] = missing
+        if missing or not items:
             return 0, tender_dir, None
 
-        # Retain the existing on-disk layout: one ZIP archive plus extracted files.
-        if len(collected) == 1 and collected[0].lower().endswith(".zip"):
-            final_path = os.path.join(tender_dir, os.path.basename(collected[0]))
-            os.replace(collected[0], final_path)
-            if not verify_download_file(final_path):
-                logger(f"    Final ZIP failed verification: {os.path.basename(final_path)}")
-                try:
-                    os.remove(final_path)
-                except OSError:
-                    pass
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                return 0, tender_dir, None
-            save_document_to_db(tender_id, os.path.basename(final_path), final_path)
+        files = [path for path in state["files"] if os.path.exists(path)]
+        if len(files) == 1 and files[0].lower().endswith(".zip"):
+            final_path = os.path.join(tender_dir, os.path.basename(files[0]))
+            os.replace(files[0], final_path)
         else:
-            zip_filename = f"{safe_id}_documents.zip"
-            zip_path = os.path.join(tender_dir, zip_filename)
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-                for file_path in collected:
-                    zipf.write(file_path, os.path.basename(file_path))
-            if not verify_download_file(zip_path):
-                logger(f"    Bundled ZIP failed verification for {tender_id}.")
-                try:
-                    os.remove(zip_path)
-                except OSError:
-                    pass
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                return 0, tender_dir, None
-            save_document_to_db(tender_id, zip_filename, zip_path)
+            final_path = os.path.join(tender_dir, f"{safe_id}_documents.zip")
+            _bundle(files, final_path)
+        if not verify_download_file(final_path):
+            logger(f"    Final ZIP failed verification for {tender_id}.")
+            try:
+                os.remove(final_path)
+            except OSError:
+                pass
+            state["done"].clear()
+            state["files"].clear()
+            state["missing"] = ["all documents (the saved zip was damaged)"]
+            return 0, tender_dir, None
 
+        if in_zip:
+            with zipfile.ZipFile(final_path) as archive:
+                names = {os.path.basename(n).lower() for n in archive.namelist()}
+            absent = [n for n in in_zip if os.path.basename(n).lower() not in names]
+            if absent:
+                logger(f"    Note: the portal's zip did not include {', '.join(absent)}.")
+        save_document_to_db(tender_id, os.path.basename(final_path), final_path)
         shutil.rmtree(temp_dir, ignore_errors=True)
         docs_dir = extract_zip_to_docs(tender_dir)
         if not verify_tender_download(tender_dir):
             logger(f"    Final tender files failed verification for {tender_id}.")
             return 0, tender_dir, None
-        return len(collected), tender_dir, build_pdf_url(docs_dir or tender_dir)
+        return len(files), tender_dir, build_pdf_url(docs_dir or tender_dir)
 
     except Exception as e:
         logger(f"Download failed for {tender_id}: {e}")
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        state.setdefault("missing", ["documents (download error)"])
         return 0, tender_dir, None
     finally:
         try:
@@ -411,7 +450,26 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
             t_id, "downloading", tender_dir=expected_tender_dir,
             pdf_url=None, error=None, increment_attempt=True
         )
-        count, tender_dir, pdf_url = download_documents(page, t_id, org, logger_func, base_dir=DOWNLOAD_DIR)
+        state = {}
+        for round_no in range(1, MAX_TENDER_REOPENS + 2):
+            count, tender_dir, pdf_url = download_documents(
+                page, t_id, org, logger_func, base_dir=DOWNLOAD_DIR, state=state)
+            if count != 0 or round_no > MAX_TENDER_REOPENS or not state.get("missing"):
+                break
+            # Some files failed (usually too many wrong CAPTCHAs): reload the
+            # tender page and fetch only what is missing.
+            logger_func(f"    Missing: {', '.join(state['missing'])}. Reopening the tender page to "
+                        f"download it again ({round_no}/{MAX_TENDER_REOPENS})...")
+            opened = False
+            portal.back_to_results(page, logger_func)
+            time.sleep(_pause_between_tenders())
+            portal.open_tender(page, tender_id, logger_func)
+            opened = True
+            again = portal.details_to_record(portal.read_tender_details(page))["tender_id"]
+            if normalize_tender_id(again) != identity_key:
+                logger_func(f"    Reopened the wrong tender ({again}); giving up on {t_id} for now.")
+                break
+
         if count == NO_DOCUMENTS:
             set_tender_download_state(
                 t_id, "no_documents", tender_dir=None, pdf_url=None,
@@ -422,7 +480,9 @@ def _process_tender(page, tender_id, logger_func, existing_id_by_key, existing_t
             completed_tenders.add(identity_key)
             logger_func(f"    Verified {count} downloaded file(s) for tender {t_id}.")
         else:
-            failure = f"No verified documents after {MAX_DOWNLOAD_RETRIES} attempt(s); will retry on the next run."
+            missing = ", ".join(state.get("missing") or []) or "documents"
+            failure = f"Still missing {missing} after reopening the tender; will retry on the next run."
+            shutil.rmtree(os.path.join(tender_dir, "temp_raw"), ignore_errors=True)
             set_tender_download_state(t_id, "failed", tender_dir=tender_dir, pdf_url=None, error=failure)
             logger_func(f"    {failure}")
         attempted_this_run.add(identity_key)
