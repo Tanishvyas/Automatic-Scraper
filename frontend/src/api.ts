@@ -12,6 +12,9 @@ export type Meta = {
   sectors: string[];
   auto_intervals: number[];
   llm_available: boolean;
+  facts_available: boolean;
+  ai_sectors: string;
+  ai_facts: string;
   embeddings_available: boolean;
   file_server: string;
 };

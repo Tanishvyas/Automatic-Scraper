@@ -4,7 +4,7 @@ import { api, type Facts, type FileEntry } from "../api";
 import { dateTime, fileSize, orgParts, rupees, untilText } from "../format";
 import { Button, Icon, Modal, SectorPill, StatusDot, useToast } from "../ui";
 
-const SOURCE = { llm: "Claude", similar: "similar tenders", rules: "keywords" } as Record<string, string>;
+const SOURCE = { llm: "AI", similar: "similar tenders", rules: "keywords" } as Record<string, string>;
 
 export default function TenderDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const toast = useToast();
@@ -86,7 +86,7 @@ export default function TenderDrawer({ id, onClose }: { id: string; onClose: () 
                 <p className="muted small">
                   {t.facts_status === "no_text"
                     ? "The documents are scanned images, so the AI couldn't read them."
-                    : "Key facts appear here once the AI reads this tender's documents (needs a Claude credential)."}
+                    : "Key facts appear here once the AI reads this tender's documents (needs GEMINI_API_KEY or GROQ_API_KEY)."}
                 </p>
               </section>
             )}
@@ -181,7 +181,7 @@ function FactsCard({ facts }: { facts: Facts }) {
           <ul>{v!.map((item, i) => <li key={i}>{item}</li>)}</ul>
         </div>
       ))}
-      <p className="muted small">Read by Claude from the downloaded documents. Check the documents before bidding.</p>
+      <p className="muted small">Read by AI from the downloaded documents. Check the documents before bidding.</p>
     </section>
   );
 }

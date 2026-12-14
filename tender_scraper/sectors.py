@@ -1,8 +1,8 @@
 """Sector taxonomy and the three ways a tender gets its sector.
 
-1. ``llm_sectors``: Claude reads a batch of titles and picks one sector each.
+1. ``llm_sectors``: an AI model (Gemini, Groq or Claude) reads a batch of titles and picks one sector each.
    Used when an Anthropic credential is configured.
-2. ``similar_sector``: free and local. Copies the sector that Claude gave the
+2. ``similar_sector``: free and local. Copies the sector that the AI model gave the
    most similar already-labelled tenders (by title embedding).
 3. ``rule_sector``: free and local keyword rules, the last fallback.
 
@@ -107,7 +107,7 @@ def rule_sector(title):
 
 
 def similar_sector(embedding, labelled_embeddings, labelled_sectors, k=7, min_share=0.5):
-    """Vote among the k most similar Claude-labelled tenders.
+    """Vote among the k most similar AI-labelled tenders.
 
     Embeddings must be L2-normalized. Returns None when there is no clear
     winner, so the caller can fall back to keyword rules.
@@ -128,19 +128,12 @@ def similar_sector(embedding, labelled_embeddings, labelled_sectors, k=7, min_sh
 
 
 # --------------------------------------------------------------------------- #
-# Claude labelling
+# AI labelling (llm.py picks the provider)
 # --------------------------------------------------------------------------- #
 def llm_available():
-    """True when an Anthropic credential is configured for this process."""
-    if os.getenv("TENDER_AI_DISABLE_LLM"):
-        return False
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
-        return False
-    return bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN")
-                or os.getenv("ANTHROPIC_PROFILE")
-                or os.path.isdir(os.path.expanduser("~/.config/anthropic")))
+    """True when an AI provider (Gemini, Groq or Claude) is configured."""
+    from . import llm
+    return llm.available("sectors")
 
 
 _SYSTEM_PROMPT = (
@@ -157,13 +150,12 @@ _SYSTEM_PROMPT = (
 
 def llm_sectors(rows, model=None):
     """Label ``rows`` (dicts with tender_id, title, organisation_chain,
-    tender_category) with Claude. Returns {tender_id: sector}.
+    tender_category) with the configured AI provider (llm.py). Returns {tender_id: sector}.
 
     Raises on API errors so the caller can fall back to local labelling.
     """
     if not rows:
         return {}
-    import anthropic
     from pydantic import BaseModel
 
     class TenderSector(BaseModel):
@@ -183,25 +175,11 @@ def llm_sectors(rows, model=None):
         )
     prompt = "Sectors: " + "; ".join(SECTORS) + "\n\nTenders:\n" + "\n".join(lines)
 
-    model = model or os.getenv("TENDER_LLM_MODEL", "claude-opus-5-5")
-    extra = {}
-    if "haiku" not in model:
-        # Retry on another model if this one declines; Haiku has no server-side fallback.
-        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
-    client = anthropic.Anthropic()
-    response = client.beta.messages.parse(
-        model=model,
-        max_tokens=16000,
-        system=_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": prompt}],
-        output_format=SectorBatch,
-        **extra,
-    )
-    if response.stop_reason == "refusal" or response.parsed_output is None:
-        raise RuntimeError(f"Claude did not label this batch (stop reason: {response.stop_reason}).")
+    from . import llm
+    parsed, _model = llm.structured(_SYSTEM_PROMPT, prompt, SectorBatch, task="sectors", max_tokens=16000)
     wanted = {str(row["tender_id"]) for row in rows}
     return {
         label.tender_id: label.sector
-        for label in response.parsed_output.labels
+        for label in parsed.labels
         if label.tender_id in wanted
     }

@@ -13,6 +13,7 @@ export default function InsightsPage() {
   const job = status.data?.job;
   const jobRunning = !!job?.running;
   const llm = !!meta.data?.llm_available;
+  const factsOn = !!meta.data?.facts_available;
 
   const run = async (fn: () => Promise<unknown>, started: string) => {
     try {
@@ -75,7 +76,7 @@ export default function InsightsPage() {
         </Card>
 
         <Card title={<><Icon name="sparkle" /> AI tools</>}
-          subtitle={`Categories: ${llm ? "Claude" : "local only (set ANTHROPIC_API_KEY for Claude)"} · Smart search: ${meta.data?.embeddings_available ? "on" : "off (pip install sentence-transformers)"}`}>
+          subtitle={`Categories: ${llm ? meta.data?.ai_sectors : "local keyword rules only"} · Document facts: ${factsOn ? meta.data?.ai_facts : "off"} · Smart search: ${meta.data?.embeddings_available ? "on" : "off (pip install sentence-transformers)"}`}>
           {job && (
             <div className={`job${job.running ? " is-running" : job.error ? " is-error" : " is-done"}`}>
               {job.running ? <span className="spinner" /> : <Icon name={job.error ? "alert" : "check"} />}
@@ -91,10 +92,10 @@ export default function InsightsPage() {
           <div className="ai-actions">
             <AiAction title="Categorize & index now" text="Gives new tenders a sector and indexes titles for smart search. Also runs after every scan."
               button="Run" disabled={jobRunning} onClick={() => run(api.enrich, "Categorizing and indexing tenders...")} />
-            <AiAction title="Re-check local categories with Claude" text="Asks Claude again for tenders that were labelled by keywords or similarity."
-              button="Re-check" disabled={jobRunning || !llm} onClick={() => run(api.relabel, "Asking Claude to re-check categories...")} />
-            <AiAction title="Read document facts now" text={`Claude reads downloaded documents for turnover, completion period, eligibility and more. ${stats.data?.facts_read ?? 0} read so far.`}
-              button="Read" disabled={jobRunning || !llm} onClick={() => run(api.readFacts, "Reading tender documents with Claude...")} />
+            <AiAction title="Re-check local categories with AI" text="Asks the AI model again for tenders that were labelled by keywords or similarity."
+              button="Re-check" disabled={jobRunning || !llm} onClick={() => run(api.relabel, "Asking the AI to re-check categories...")} />
+            <AiAction title="Read document facts now" text={`The AI model reads downloaded documents for turnover, completion period, eligibility and more. ${stats.data?.facts_read ?? 0} read so far.`}
+              button="Read" disabled={jobRunning || !factsOn} onClick={() => run(api.readFacts, "Reading tender documents with AI...")} />
             <AiAction title="Retry failed documents" text="Queues tenders whose facts could not be read so the next run tries again."
               button="Retry" disabled={jobRunning} onClick={async () => {
                 try {
@@ -105,7 +106,7 @@ export default function InsightsPage() {
                 }
               }} />
           </div>
-          {!llm && <p className="hint">Claude features need ANTHROPIC_API_KEY in .env (or <code>ant auth login</code>).</p>}
+          {!llm && <p className="hint">AI features need <code>GEMINI_API_KEY</code> or <code>GROQ_API_KEY</code> in .env. Restart the app after adding one.</p>}
         </Card>
       </div>
 
