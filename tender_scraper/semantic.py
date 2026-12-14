@@ -80,7 +80,8 @@ def rank_tenders(df, query, query_embedding=None, min_similarity=0.55, keyword_b
 
     Returns a copy of the matching rows with a ``match_score`` column, best
     first. A row matches if its meaning is close enough to the query or the
-    query text appears in its title, ID or reference number. Exact text
+    query text appears in its title, ID, reference number, organisation or
+    document facts. Exact text
     matches always rank above meaning-only matches (similarity is at most 1, the boost is 2).
     """
     query = (query or "").strip()
@@ -88,7 +89,7 @@ def rank_tenders(df, query, query_embedding=None, min_similarity=0.55, keyword_b
         return df.assign(match_score=np.nan)
 
     keyword_hit = np.zeros(len(df), dtype=bool)
-    for column in ("title", "tender_id", "reference_number", "organisation_chain"):
+    for column in ("title", "tender_id", "reference_number", "organisation_chain", "facts_summary"):
         if column in df.columns:
             keyword_hit |= df[column].astype(str).str.contains(query, case=False, regex=False).to_numpy()
 
