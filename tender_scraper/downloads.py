@@ -3,6 +3,8 @@
 import os
 import zipfile
 import shutil
+import tempfile
+import subprocess
 import collections
 
 import psycopg2
@@ -69,6 +71,12 @@ def verify_download_file(file_path):
                 source.seek(max(0, os.path.getsize(file_path) - 4096))
                 tail = source.read(4096)
             return b"%PDF-" in head and b"%%EOF" in tail
+
+        if extension == ".rar":
+            return head.startswith(b"Rar!\x1a\x07")
+
+        if extension == ".7z":
+            return head.startswith(b"7z\xbc\xaf\x27\x1c")
 
         if extension == ".xls":
             # Most .xls files are OLE compound files. A few portals export
@@ -228,6 +236,146 @@ def reconcile_existing_downloads(logger=None):
         conn.close()
 
 
+# Archives that tenders ship inside their document bundle. Browsers cannot open
+# these, so they are unpacked into a folder beside the archive.
+NESTED_ARCHIVE_EXTENSIONS = {".rar", ".7z", ".zip"}
+_MAX_NESTING = 3
+_EXTRACT_TIMEOUT = 300
+
+
+def extracted_folder_for(archive_path):
+    """Folder that holds an archive's unpacked files: PriceBid.rar -> PriceBid/."""
+    parent, name = os.path.split(archive_path)
+    stem = os.path.splitext(name)[0].strip() or name
+    folder = os.path.join(parent, stem)
+    if os.path.exists(folder) and not os.path.isdir(folder):
+        folder = os.path.join(parent, f"{stem} (extracted)")
+    return folder
+
+
+def _extract_commands(archive_path, dest_dir):
+    """Command lines that can unpack RAR/7z, best first, for tools that exist.
+
+    macOS always ships bsdtar (libarchive), which reads RAR 4 and RAR 5, so no
+    extra install is needed there. unar, 7z and unrar are used when present
+    because they cope with more RAR variants.
+    """
+    commands = []
+    unar = shutil.which("unar")
+    if unar:
+        commands.append([unar, "-quiet", "-force-overwrite", "-no-directory",
+                         "-output-directory", dest_dir, archive_path])
+    for name in ("7zz", "7z"):
+        seven = shutil.which(name)
+        if seven:
+            commands.append([seven, "x", "-y", "-p", f"-o{dest_dir}", archive_path])
+            break
+    unrar = shutil.which("unrar")
+    if unrar:
+        commands.append([unrar, "x", "-o+", "-y", "-p-", archive_path, dest_dir + os.sep])
+    bsdtar = shutil.which("bsdtar") or ("/usr/bin/bsdtar" if os.path.exists("/usr/bin/bsdtar") else None)
+    if bsdtar:
+        commands.append([bsdtar, "-xf", archive_path, "-C", dest_dir])
+    return commands
+
+
+def _has_files(folder):
+    return any(names for _root, _dirs, names in os.walk(folder))
+
+
+def _remove_unsafe_entries(folder):
+    """Drop symlinks an archive may have planted so the file server stays inside it."""
+    for root, dirs, names in os.walk(folder):
+        for name in list(dirs) + names:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                if name in dirs:
+                    dirs.remove(name)
+
+
+def _safe_zip_extract(archive_path, dest_dir):
+    """Extract a ZIP, skipping members that would land outside dest_dir."""
+    root = os.path.realpath(dest_dir)
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        for member in archive.infolist():
+            target = os.path.realpath(os.path.join(root, member.filename))
+            if target != root and not target.startswith(root + os.sep):
+                continue
+            archive.extract(member, root)
+
+
+def extract_archive(archive_path, logger=None):
+    """Unpack a RAR/7z/ZIP beside itself and return the folder, or None.
+
+    Extraction goes to a temporary folder first and is renamed into place only
+    when it produced files, so a failed or interrupted run never leaves a
+    half-filled folder that would be mistaken for a finished one.
+    """
+    folder = extracted_folder_for(archive_path)
+    if os.path.isdir(folder) and _has_files(folder):
+        return folder
+
+    parent = os.path.dirname(archive_path)
+    extension = os.path.splitext(archive_path)[1].lower()
+    temp_dir = tempfile.mkdtemp(prefix=".extract-", dir=parent)
+    try:
+        ok = False
+        if extension == ".zip" and zipfile.is_zipfile(archive_path):
+            try:
+                _safe_zip_extract(archive_path, temp_dir)
+                ok = _has_files(temp_dir)
+            except Exception:
+                ok = False
+        if not ok:
+            for command in _extract_commands(archive_path, temp_dir):
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                os.makedirs(temp_dir, exist_ok=True)
+                try:
+                    result = subprocess.run(
+                        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=_EXTRACT_TIMEOUT,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                if result.returncode == 0 and _has_files(temp_dir):
+                    ok = True
+                    break
+        if not ok:
+            if logger:
+                logger(f"    Could not unpack {os.path.basename(archive_path)}.")
+            return None
+
+        _remove_unsafe_entries(temp_dir)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.replace(temp_dir, folder)
+        return folder
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def extract_nested_archives(docs_dir, logger=None, _depth=0):
+    """Unpack every .rar/.7z/.zip inside a tender's documents folder.
+
+    The portal often packs the price bid (BOQ) as a .rar inside the tender
+    bundle. Browsers only offer to download those, so each one gets a folder
+    of the same name next to it, which the file server opens instead.
+    """
+    if not docs_dir or not os.path.isdir(docs_dir) or _depth >= _MAX_NESTING:
+        return
+    for root, dirs, names in os.walk(docs_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(".extract-")]
+        for name in names:
+            if os.path.splitext(name)[1].lower() not in NESTED_ARCHIVE_EXTENSIONS:
+                continue
+            folder = extract_archive(os.path.join(root, name), logger)
+            if folder:
+                extract_nested_archives(folder, logger, _depth + 1)
+
+
 def extract_zip_to_docs(tender_dir):
     """Extract complete tender archives into <tender_dir>/documents/.
 
@@ -248,6 +396,7 @@ def extract_zip_to_docs(tender_dir):
 
     if os.path.isdir(docs_dir) and os.listdir(docs_dir):
         if not zips:
+            extract_nested_archives(docs_dir)
             return docs_dir  # Older layout with extracted files only.
         expected_paths = []
         try:
@@ -259,6 +408,7 @@ def extract_zip_to_docs(tender_dir):
                         if not member.is_dir()
                     )
             if expected_paths and all(verify_download_file(path) for path in expected_paths):
+                extract_nested_archives(docs_dir)
                 return docs_dir
         except Exception:
             pass
@@ -274,7 +424,10 @@ def extract_zip_to_docs(tender_dir):
                 archive.extractall(docs_dir)
         except Exception:
             pass
-    return docs_dir if os.path.isdir(docs_dir) and os.listdir(docs_dir) else None
+    if not (os.path.isdir(docs_dir) and os.listdir(docs_dir)):
+        return None
+    extract_nested_archives(docs_dir)
+    return docs_dir
 
 
 def migrate_extract_existing():
