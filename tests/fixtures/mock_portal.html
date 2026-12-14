@@ -23,7 +23,8 @@ function limited() {
   state.actions += 1;
   if (state.actions % 3 !== 0) return false;
   const gate = document.getElementById('gate');
-  gate.innerHTML = `<div class="v-card"><p>Maximum limit reached. To continue, please verify by entering the captcha.</p>
+  gate.innerHTML = `<div class="v-card"><button class="v-btn close" id="gate-close"><i class="v-icon"></i></button>
+    <p>Maximum limit reached. To continue, please verify by entering the captcha.</p>
     <img alt="Captcha image" src="${CAPTCHA_SRC}" width="100"><input id="captcha" maxlength="6">
     <button class="v-btn" id="gate-submit">Submit</button></div>`;
   gate.className = 'v-overlay v-overlay--active';
@@ -87,8 +88,12 @@ document.addEventListener('click', e => {
     if (el.dataset.label === 'size') { state.size = +el.textContent; state.page = 0; renderSearch(); }
     else { state.form[el.dataset.label] = el.textContent; renderSearch(); }
   } else if (el.id === 'gate-submit') {
-    if (!el.parentElement.querySelector('input').value) return;
+    const answer = el.parentElement.querySelector('input').value;
+    // A wrong answer leaves the same image up, as the real portal sometimes does.
+    if (!answer || answer === 'WRONG1') { state.wrong = (state.wrong || 0) + 1; return; }
     state.gates += 1;
+    const gate = document.getElementById('gate'); gate.innerHTML = ''; gate.className = 'v-overlay';
+  } else if (el.closest('#gate-close')) {
     const gate = document.getElementById('gate'); gate.innerHTML = ''; gate.className = 'v-overlay';
   } else if (el.id === 'search') {
     if (!state.form['Tender Type'] || !document.querySelector('#app #captcha').value || limited()) return;

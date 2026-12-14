@@ -57,13 +57,20 @@ def _fake_fill(page, logger, attempt):
     scope = captcha._captcha_scope(page)
     if scope is None:
         return "none", None
-    scope.locator("input#captcha").first.fill("AB12CD")
+    # The first popup answer is wrong, to check the scraper recovers when
+    # the image does not change.
+    in_dialog = captcha._captcha_dialog(page) is not None
+    answer = "WRONG1" if in_dialog and not _fake_fill.wrong_given else "AB12CD"
+    _fake_fill.wrong_given = _fake_fill.wrong_given or in_dialog
+    scope.locator("input#captcha").first.fill(answer)
     return "filled", captcha._scope_vis(scope, captcha.SEL_CAPTCHA_SUBMIT)
 
 
 @pytest.fixture()
 def stub_captcha(monkeypatch):
     from tender_scraper import captcha
+    _fake_fill.wrong_given = False
+    monkeypatch.setattr(portal, "LIMIT_RETRY_WAIT_MS", 0)
     for module in (portal, captcha):
         monkeypatch.setattr(module, "_fill_captcha_once", _fake_fill)
         monkeypatch.setattr(module, "_captcha_ocr_available", lambda: True)
@@ -101,8 +108,9 @@ def test_search_pages_and_details(mock_site, stub_captcha):
         rows = portal.result_rows(page)
         assert len(rows) == 15 and rows[-1][0] == "2026_MOCK_300074_1"
         assert portal.next_page(page) is False
-        # Every 3rd click hit the view-limit popup, and each was answered.
-        assert page.evaluate("window.mockState.gates") >= 1
+        # The 3rd click hit the view-limit popup; the wrong answer left the
+        # same image up, so the popup was closed and the click repeated.
+        assert page.evaluate("window.mockState.wrong") == 1
         browser.close()
 
 

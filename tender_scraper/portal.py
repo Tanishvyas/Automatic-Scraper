@@ -106,6 +106,7 @@ def _no_records(page):
         return False
 
 
+LIMIT_RETRY_WAIT_MS = 20000
 limit_popups = 0  # View-limit popups seen; the scraper slows down after each.
 
 
@@ -126,7 +127,12 @@ def clear_limit_popup(page, logger=_quiet):
     limit_popups += 1
     logger("   The portal asked for a CAPTCHA to continue (view limit); solving it and slowing down...")
     if not _captcha.solve_captcha(page, logger):
-        raise RuntimeError("Could not answer the portal's view-limit CAPTCHA.")
+        # Don't stop the scan: close the popup, wait, and let the caller
+        # repeat its click, which brings up a fresh popup.
+        _captcha.close_captcha_dialog(page)
+        logger(f"   could not answer it this time; waiting {LIMIT_RETRY_WAIT_MS // 1000}s before trying again.")
+        page.wait_for_timeout(LIMIT_RETRY_WAIT_MS)
+        return True
     page.wait_for_timeout(1000)
     return True
 
@@ -161,6 +167,7 @@ def run_search(page, portal_url, tender_type, category, product, logger, max_att
                 break  # The search was swallowed by the popup; search again.
             page.wait_for_timeout(500)
         logger(f"   search attempt {attempt}: no results shown (wrong CAPTCHA or no tenders), retrying...")
+        _captcha._refresh_captcha(page, page)
     if _no_records(page):
         return 0
     raise RuntimeError("Advanced Search did not return results after several CAPTCHA attempts.")

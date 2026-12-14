@@ -407,6 +407,51 @@ def _fill_captcha(field, value, logger):
     return False
 
 
+def _captcha_src(scope):
+    try:
+        return scope.locator(SEL_CAPTCHA_IMG).first.get_attribute("src", timeout=1000) or ""
+    except Exception:
+        return ""
+
+
+def close_captcha_dialog(page):
+    """Close an open CAPTCHA popup with its close (X) button, else Escape."""
+    dialog = _captcha_dialog(page)
+    if dialog is None:
+        return True
+    try:
+        buttons = dialog.locator("button").filter(has_not_text=re.compile(r"\S"))
+        if buttons.count():
+            buttons.first.click(timeout=3000)
+        else:
+            page.keyboard.press("Escape")
+    except Exception:
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+    page.wait_for_timeout(700)
+    return _captcha_dialog(page) is None
+
+
+def _new_captcha(scope, page, old_src, logger):
+    """Make sure a fresh CAPTCHA image is showing after a wrong answer.
+
+    The portal does not always change the image after a wrong answer, and
+    reading the same image again gives the same wrong text. Returns False if
+    no new image could be loaded.
+    """
+    if _captcha_src(scope) not in ("", old_src):
+        return True
+    _refresh_captcha(scope, page)
+    for _ in range(6):
+        if _captcha_src(scope) not in ("", old_src):
+            return True
+        page.wait_for_timeout(500)
+    logger("   the CAPTCHA image did not change after a wrong answer.")
+    return False
+
+
 def _refresh_captcha(scope, page):
     """Click the Refresh button to load a fresh captcha image, if present."""
     btn = _scope_vis(scope, SEL_CAPTCHA_REFRESH) or _scope_vis(page, SEL_CAPTCHA_REFRESH)
@@ -506,6 +551,8 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
         if status == "retry":
             continue
 
+        scope = _captcha_scope(page)
+        old_src = _captcha_src(scope) if scope is not None else ""
         logger(f"   attempt {attempt}: submitting...")
         try:
             if submit is not None:
@@ -520,7 +567,15 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
         if (stop_check and stop_check()) or cleared():
             logger(f" CAPTCHA solved on attempt {attempt}.")
             return True
-        logger(f"   attempt {attempt}: incorrect, a new CAPTCHA loaded — retrying.")
+        logger(f"   attempt {attempt}: incorrect — getting a new CAPTCHA and retrying.")
+        scope = _captcha_scope(page)
+        if scope is not None and not _new_captcha(scope, page, old_src, logger):
+            if in_dialog:
+                # Close the popup; the caller repeats its click, which opens
+                # the popup again with a new image.
+                close_captcha_dialog(page)
+                logger("   closed the CAPTCHA popup to start over.")
+                return False
 
     logger(" Could not solve CAPTCHA after retries.")
     return False

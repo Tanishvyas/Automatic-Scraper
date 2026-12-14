@@ -49,6 +49,8 @@ def _captcha_on_any_page(page):
 
 def _close_portal_dialogs(page):
     """Close a CAPTCHA or message dialog left open so the next click works."""
+    from .captcha import close_captcha_dialog
+    close_captcha_dialog(page)
     try:
         dialog = page.locator(".v-overlay--active .v-card, [role='dialog']").first
         if dialog.count() and dialog.is_visible():
