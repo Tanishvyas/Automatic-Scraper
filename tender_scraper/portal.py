@@ -162,10 +162,13 @@ def run_search(page, portal_url, tender_type, category, product, logger, max_att
         while time.time() < deadline:
             counter = parse_counter(_counter_text(page))
             if counter:
+                _captcha.record_captcha_result(True)
                 return counter[2]
             if clear_limit_popup(page, logger):
                 break  # The search was swallowed by the popup; search again.
             page.wait_for_timeout(500)
+        if not _no_records(page):
+            _captcha.record_captcha_result(False)
         logger(f"   search attempt {attempt}: no results shown (wrong CAPTCHA or no tenders), retrying...")
         _captcha._refresh_captcha(page, page)
     if _no_records(page):

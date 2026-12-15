@@ -1,6 +1,10 @@
 """CAPTCHA solving on the portal with ddddocr and Tesseract OCR."""
 
 import io
+import os
+import json
+import time
+import uuid
 import base64
 import re
 import threading
@@ -9,6 +13,8 @@ import collections
 import numpy as np
 import pytesseract
 from PIL import Image
+
+from .config import CAPTCHA_DATASET_DIR, SAVE_CAPTCHAS
 
 # --------------------------------------------------------------------------- #
 # CAPTCHA solving (OCR)
@@ -76,114 +82,364 @@ def _base_gray(png_bytes, sat_thr=35):
 
 
 # --- ddddocr: purpose-built offline captcha OCR (primary engine) ----------- #
-_DDDDOCR = None
-_DDDDOCR_TRIED = False
+# ddddocr is a CNN + CTC model. Its own decoder takes the single most likely
+# symbol in each column of the image from a charset of ~8,000 symbols (mostly
+# Chinese) and the old code then deleted anything that was not a letter or
+# digit. That is how a 6-character captcha came out as 5: a stroke read as a
+# Chinese character or symbol was dropped, a faint character lost to the
+# "blank" symbol, or a double letter ("ss") was merged into one. Here we read
+# the model's per-column probabilities ourselves, keep only letters and
+# digits, and pick the most likely reading with EXACTLY the captcha's length.
+_ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+# Image versions read by every model; their probabilities are averaged.
+_VARIANTS = ("clean", "flat", "binary")
+# ddddocr models to combine ("default", "beta"). Each one is ~76MB in memory.
+# Adding "beta" made test captchas worse, so only the default model is used.
+_MODEL_NAMES = ("default",)
+
+_MODELS = {}  # name -> DdddOcr, or None if it could not be loaded
+_COLUMNS = {}  # charset fingerprint -> column indices of [blank] + _ALNUM
 _DDDDOCR_LOCK = threading.Lock()
 
 
-def _get_ddddocr():
-    """Lazily build one DdddOcr instance (loads a ~76MB ONNX model once).
-    Returns None if ddddocr isn't installed."""
-    global _DDDDOCR, _DDDDOCR_TRIED
+def _get_model(name="default"):
+    """Lazily build one DdddOcr instance per model name (each loads its ONNX
+    model once). Returns None if ddddocr isn't installed or fails to load."""
     with _DDDDOCR_LOCK:
-        if _DDDDOCR_TRIED:
-            return _DDDDOCR
-        _DDDDOCR_TRIED = True
+        if name in _MODELS:
+            return _MODELS[name]
         try:
             import ddddocr
-            _DDDDOCR = ddddocr.DdddOcr(show_ad=False)
+            kwargs = {"beta": True} if name == "beta" else {}
+            _MODELS[name] = ddddocr.DdddOcr(show_ad=False, **kwargs)
         except Exception:
-            _DDDDOCR = None
-        return _DDDDOCR
+            _MODELS[name] = None
+        return _MODELS[name]
 
 
-# Letters whose lowercase form is x-height ONLY (no ascender/descender). For
-# these, upper- vs lower-case differs essentially by height, which ddddocr can't
-# see — so we recover case from the glyph's height. Every other letter (b,d,k,t,
-# g,p,… and shape-distinct A/B/D/E…) is left to ddddocr's shape-based reading.
-_XHEIGHT_LETTERS = set("acemnorsuvwxz")
+def _get_ddddocr():
+    """The default ddddocr model, or None if ddddocr isn't installed."""
+    return _get_model("default")
 
 
-def _ddddocr_read(png_bytes, ocr):
-    """ddddocr reading of the (colour-cleaned) captcha, with case recovered from
-    per-character glyph height. eTenders' captcha is case-sensitive but ddddocr
-    lowercases its output, so this restores the upper-case characters."""
-    gray = _base_gray(png_bytes)          # 255 = background, text is dark
-    h, w = gray.shape
+def _columns(charset):
+    """Indices of the CTC blank ('') and of every letter and digit."""
+    # ddddocr hands out a fresh copy of its charset on every call, so key the
+    # cache on the contents, not on the list object.
+    key = (len(charset), tuple(charset[:4]), tuple(charset[-4:]))
+    cols = _COLUMNS.get(key)
+    if cols is None:
+        where = {ch: i for i, ch in enumerate(charset)}
+        blank = where.get("", 0)
+        cols = np.array([blank] + [where[c] for c in _ALNUM if c in where])
+        if len(cols) != len(_ALNUM) + 1:
+            raise ValueError("ddddocr charset is missing letters or digits")
+        _COLUMNS[key] = cols
+    return cols
+
+
+def _alnum_probs(ocr, png_bytes):
+    """Per-column probabilities over [blank] + _ALNUM, shape (T, 63)."""
+    res = ocr.classification(png_bytes, probability=True)
+    probs = np.asarray(res["probabilities"], dtype=np.float64)
+    if probs.ndim == 3:
+        probs = probs[:, 0, :] if probs.shape[1] == 1 else probs[0]
+    sub = probs[:, _columns(res["charset"])]
+    return sub / (sub.sum(1, keepdims=True) + 1e-12)
+
+
+def _png(arr):
     buf = io.BytesIO()
-    Image.fromarray(gray).convert("RGB").save(buf, format="PNG")
-    res = ocr.classification(buf.getvalue(), probability=True)
-    text = re.sub(r"[^A-Za-z0-9]", "", res.get("text", "") if isinstance(res, dict) else str(res))
-    if not text:
-        return ""
-
-    # Map ddddocr's CTC slices to per-character x-ranges (greedy decode).
-    try:
-        charset = res["charset"]
-        probs = np.array(res["probabilities"])
-        probs = probs[:, 0, :] if probs.ndim == 3 else probs
-        n_slices = probs.shape[0]
-        idx = probs.argmax(1)
-        runs = []
-        i = 0
-        while i < n_slices:
-            k = int(idx[i])
-            ch = charset[k] if 0 <= k < len(charset) else ""
-            if ch.strip():
-                j = i
-                while j < n_slices and int(idx[j]) == k:
-                    j += 1
-                runs.append((ch, i, j))
-                i = j
-            else:
-                i += 1
-        run_text = re.sub(r"[^A-Za-z0-9]", "", "".join(r[0] for r in runs))
-        if run_text != text:
-            return text  # decode mismatch — don't risk wrong case edits
-
-        mask = gray < 150
-        rows_any = np.where(mask.any(1))[0]
-        if len(rows_any) == 0:
-            return text
-        cap_line, base_line = int(rows_any.min()), int(rows_any.max())
-        full_h = max(base_line - cap_line + 1, 1)
-
-        out = []
-        for ch, s, e in runs:
-            if ch.lower() not in _XHEIGHT_LETTERS:
-                out.append(ch)
-                continue
-            x0 = int(s / n_slices * w)
-            x1 = max(int(np.ceil(e / n_slices * w)), x0 + 1)
-            sub = mask[:, max(0, x0):min(w, x1)]
-            rows = np.where(sub.any(1))[0]
-            if len(rows) == 0:
-                out.append(ch)
-                continue
-            rel_top = (int(rows.min()) - cap_line) / full_h
-            # Glyph reaching up to the cap line is upper-case; x-height is lower.
-            out.append(ch.upper() if rel_top < 0.18 else ch.lower())
-        return "".join(out)
-    except Exception:
-        return text
+    Image.fromarray(arr).convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
 
 
-def _read_captcha(png_bytes):
-    """Best text reading of a captcha PNG.
+def _variant_images(png_bytes):
+    """The captcha in a few cleaned-up versions, as PNG bytes, plus the
+    colour-cleaned greyscale array used for case recovery."""
+    gray = _base_gray(png_bytes)
+    out = {}
+    if "clean" in _VARIANTS:
+        out["clean"] = _png(gray)
+    if "flat" in _VARIANTS:
+        out["flat"] = _png(_base_gray(png_bytes, sat_thr=256))
+    if "binary" in _VARIANTS:
+        mask = _remove_small_blobs(gray < _otsu(gray), 8)
+        out["binary"] = _png(np.where(mask, 0, 255).astype(np.uint8))
+    return out, gray
 
-    Primary engine is ddddocr (a CNN trained for distorted captchas) with
-    height-based case recovery; Tesseract multi-pass voting is the fallback.
+
+def _decode_fixed(logp, n):
+    """Best CTC path that emits exactly ``n`` characters.
+
+    ``logp`` is (T, K) log-probabilities with column 0 = blank. Returns
+    (indices, spans, score): the n class indices (1..K-1), each one's
+    (first, last + 1) column span, and the path's log-probability. Returns
+    None if the image is too narrow for n characters.
     """
-    ocr = _get_ddddocr()
-    if ocr is not None:
+    T, K = logp.shape
+    if T < n:
+        return None
+    neg = -1e18
+    dp = np.full((n + 1, K), neg)
+    dp[0, 0] = logp[0, 0]
+    dp[1, 1:] = logp[0, 1:]
+    # back[t][k, c] = (prev_k, prev_c) for the best way into state (k, c) at t.
+    back = []
+    ks = np.arange(n + 1)
+    for t in range(1, T):
+        new = np.full((n + 1, K), neg)
+        bk = np.zeros((n + 1, K), dtype=np.int64)
+        bc = np.zeros((n + 1, K), dtype=np.int64)
+        # Blank: from any state with the same count.
+        arg = dp.argmax(1)
+        new[:, 0] = dp[ks, arg] + logp[t, 0]
+        bk[:, 0], bc[:, 0] = ks, arg
+        # Same character continuing.
+        stay = dp[:, 1:] + logp[t, 1:]
+        new[:, 1:] = stay
+        bk[:, 1:] = ks[:, None]
+        bc[:, 1:] = np.arange(1, K)[None, :]
+        # A new character: from count k-1, any state except the same char.
+        prev = dp[:-1]
+        order = np.argsort(prev, axis=1)
+        top1, top2 = order[:, -1], order[:, -2]
+        best1 = prev[np.arange(n), top1]
+        best2 = prev[np.arange(n), top2]
+        for c in range(1, K):
+            src = np.where(top1 == c, top2, top1)
+            val = np.where(top1 == c, best2, best1) + logp[t, c]
+            better = val > new[1:, c]
+            new[1:, c] = np.where(better, val, new[1:, c])
+            bk[1:, c] = np.where(better, np.arange(n), bk[1:, c])
+            bc[1:, c] = np.where(better, src, bc[1:, c])
+        dp = new
+        back.append((bk, bc))
+
+    c = int(dp[n].argmax())
+    score = float(dp[n, c])
+    if score <= neg / 2:
+        return None
+    k = n
+    path = [(k, c)]
+    for t in range(T - 1, 0, -1):
+        bk, bc = back[t - 1]
+        k, c = int(bk[k, c]), int(bc[k, c])
+        path.append((k, c))
+    path.reverse()
+
+    indices, spans = [], []
+    prev = (0, 0)
+    for t, (k, c) in enumerate(path):
+        if c != 0 and (k, c) != prev:
+            indices.append(c)
+            spans.append([t, t + 1])
+        elif c != 0:
+            spans[-1][1] = t + 1
+        prev = (k, c)
+    return indices, [tuple(s) for s in spans], score
+
+
+# ddddocr reads letters case-blind (it mostly answers lower case), but the
+# eTenders captcha is case-sensitive. The case is recovered from each glyph's
+# shape and position on the text line, per letter group:
+_XHEIGHT_LETTERS = set("acemnorsuvwxz")  # lower case is short: top below cap line
+_DESCENDER_LETTERS = set("gjpqy")        # lower case drops below the baseline
+_ASCENDER_LETTERS = set("bdhk")          # lower case has a lone stem at the top
+_LINE_REFS = set("0123456789bdhkl")      # always cap height, sitting on the baseline
+
+
+def _components(mask):
+    """Label 8-connected ink components. Returns (labels, sizes)."""
+    h, w = mask.shape
+    labels = np.zeros((h, w), dtype=np.int32)
+    sizes = [0]
+    neigh = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    for sy, sx in zip(*np.nonzero(mask)):
+        if labels[sy, sx]:
+            continue
+        lab = len(sizes)
+        labels[sy, sx] = lab
+        dq = collections.deque([(sy, sx)])
+        n = 0
+        while dq:
+            y, x = dq.popleft()
+            n += 1
+            for dy, dx in neigh:
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < h and 0 <= nx < w and mask[ny, nx] and not labels[ny, nx]:
+                    labels[ny, nx] = lab
+                    dq.append((ny, nx))
+        sizes.append(n)
+    return labels, sizes
+
+
+def _measure(glyph):
+    """(top, bottom, width/height, top-band extent) of one glyph mask."""
+    ys, xs = np.nonzero(glyph)
+    top, bottom = int(ys.min()), int(ys.max())
+    gh, gw = bottom - top + 1, int(xs.max() - xs.min() + 1)
+    band = glyph[top:top + max(1, int(round(0.25 * gh)))]
+    cols = np.nonzero(band.any(0))[0]
+    extent = (cols.max() - cols.min() + 1) / gw if len(cols) else 0.0
+    return top, bottom, gw / gh, float(extent)
+
+
+def _glyph_boxes(gray, spans, n_cols):
+    """Measure each character's glyph (see _measure), or None where no glyph
+    was found.
+
+    When the text splits into exactly one large ink blob per character, the
+    blobs are the glyphs. Otherwise the image is cut between the characters,
+    using the model's column positions for them (shifted so they line up
+    with the ink) and moving each cut to the emptiest nearby column.
+    """
+    h, w = gray.shape
+    n = len(spans)
+    mask = _remove_small_blobs(gray < _otsu(gray), 8)
+    labels, sizes = _components(mask)
+    if len(sizes) > 1:
+        big_min = max(15, 0.25 * float(np.median(sorted(sizes[1:])[-n:])))
+        big = [i for i in range(1, len(sizes)) if sizes[i] >= big_min]
+        if len(big) == n:
+            xs = []
+            for i in big:
+                xs.append((np.nonzero(labels == i)[1].mean(), i))
+            return [_measure(labels == i) for _, i in sorted(xs)]
+
+    ink_cols = np.nonzero(mask.any(0))[0]
+    if len(ink_cols) == 0:
+        return [None] * n
+    centres = np.array([((s + e) / 2) / n_cols * w for s, e in spans])
+    centres += (ink_cols.min() + ink_cols.max()) / 2 - (centres[0] + centres[-1]) / 2
+    profile = mask.sum(0)
+    pitch = (ink_cols.max() - ink_cols.min()) / max(n, 1)
+    cuts = [0]
+    for a, b in zip(centres, centres[1:]):
+        mid = int(round((a + b) / 2))
+        lo, hi = max(cuts[-1] + 1, int(mid - pitch / 4)), min(w - 1, int(mid + pitch / 4))
+        cuts.append(lo + int(profile[lo:hi + 1].argmin()) if hi >= lo else mid)
+    cuts.append(w)
+    boxes = []
+    for x0, x1 in zip(cuts, cuts[1:]):
+        seg = labels[:, x0:max(x1, x0 + 1)]
+        ids, counts = np.unique(seg[seg > 0], return_counts=True)
+        boxes.append(_measure(seg == ids[counts.argmax()]) if len(ids) else None)
+    return boxes
+
+
+def _case_cues(text, spans, n_cols, gray):
+    """How strongly each letter's glyph looks upper case, judged from its
+    shape and position on the text line: > 0 upper, < 0 lower, about +-1 at
+    a typical glyph, None where there is no usable cue (digits, i/I, or no
+    clear text line)."""
+    cues = [None] * len(text)
+    boxes = _glyph_boxes(gray, spans, n_cols)
+    refs = [b for ch, b in zip(text, boxes) if b and ch in _LINE_REFS]
+    on_base = [b for ch, b in zip(text, boxes) if b and ch.lower() not in _DESCENDER_LETTERS]
+    if not refs or not on_base:
+        return cues  # nothing tells us where the cap line is
+    cap = float(np.median([b[0] for b in refs]))
+    base = float(np.median([b[1] for b in on_base]))
+    line_h = base - cap
+    if line_h < 5:
+        return cues
+    for k, (ch, b) in enumerate(zip(text, boxes)):
+        lc = ch.lower()
+        if b is None:
+            continue
+        top, bottom, ratio, extent = b
+        if lc in _XHEIGHT_LETTERS:      # C vs c: reaches the cap line?
+            cues[k] = (0.25 - (top - cap) / line_h) / 0.25
+        elif lc in _DESCENDER_LETTERS:  # P vs p: drops below the baseline?
+            cues[k] = (0.12 - (bottom - base) / line_h) / 0.12
+        elif lc in _ASCENDER_LETTERS:   # B vs b: wide at the top or a lone stem?
+            cues[k] = (extent - 0.55) / 0.4
+        elif lc == "f":
+            cues[k] = (extent - 0.9) / 0.15
+        elif lc == "t":                 # T is much wider than t
+            cues[k] = (ratio - 0.62) / 0.25
+        elif lc == "l":                 # L has a foot, l is a bare stroke
+            cues[k] = (ratio - 0.35) / 0.25
+    return cues
+
+
+_CASELESS = "abcdefghijklmnopqrstuvwxyz0123456789"
+# How clear a glyph-shape cue must be to make a letter upper case when the
+# model reads it as lower case.
+_CUE_MIN = 0.5
+
+
+def _ddddocr_read(png_bytes, length=None):
+    """Read the captcha with ddddocr, forcing exactly ``length`` characters.
+
+    Every loaded model reads every image version and their per-column
+    probabilities are averaged. Letters are first read case-blind (upper and
+    lower case probabilities added), which is much more reliable, and the
+    case is chosen afterwards: upper case where the model leans that way
+    (it is rarely wrong when it does), otherwise from the glyph's shape.
+    Returns (text, confidence) or ("", 0.0) if nothing could be read.
+    """
+    length = length or _CAPTCHA_LEN
+    images, gray = _variant_images(png_bytes)
+    total, count = None, 0
+    for name in _MODEL_NAMES:
+        ocr = _get_model(name)
+        if ocr is None:
+            continue
+        for img in images.values():
+            try:
+                p = _alnum_probs(ocr, img)
+            except Exception:
+                continue
+            if total is None:
+                total, count = p, 1
+            elif p.shape == total.shape:
+                total, count = total + p, count + 1
+    if total is None:
+        return "", 0.0
+    probs = total / count
+    upper, lower = probs[:, 1:27], probs[:, 27:53]
+    merged = np.concatenate([probs[:, :1], upper + lower, probs[:, 53:]], axis=1)
+    decoded = _decode_fixed(np.log(merged + 1e-9), length)
+    if decoded is None:
+        return "", 0.0
+    indices, spans, _score = decoded
+    text = "".join(_CASELESS[i - 1] for i in indices)
+    # Confidence: mean probability of each character at its strongest column.
+    conf = float(np.mean([merged[s:e, i].max() for i, (s, e) in zip(indices, spans)]))
+
+    try:
+        cues = _case_cues(text, spans, probs.shape[0], gray)
+    except Exception:
+        cues = [None] * len(text)
+    out = []
+    for ch, cue, i, (s, e) in zip(text, cues, indices, spans):
+        model_upper = i <= 26 and upper[s:e, i - 1].sum() > lower[s:e, i - 1].sum()
+        out.append(ch.upper() if model_upper or (cue is not None and cue > _CUE_MIN) else ch)
+    return "".join(out), conf
+
+
+def _read_captcha(png_bytes, length=None):
+    """Best text reading of a captcha PNG, always ``length`` characters long
+    (6 by default), or None if it could not be read.
+
+    Primary engine is ddddocr (CNNs trained for distorted captchas) with
+    length-forced decoding and height-based case recovery; Tesseract
+    multi-pass voting is the fallback.
+    """
+    length = length or _CAPTCHA_LEN
+    if _get_ddddocr() is not None:
         try:
-            guess = _ddddocr_read(png_bytes, ocr)
-            if guess:
+            guess, _conf = _ddddocr_read(png_bytes, length)
+            if len(guess) == length:
                 return guess
         except Exception:
             pass
 
-    return _best_guess(_ocr_candidates(png_bytes))
+    guess = _best_guess(_ocr_candidates(png_bytes), length)
+    return guess if guess and len(guess) == length else None
 
 
 def _captcha_ocr_available():
@@ -274,16 +530,13 @@ def _ocr_candidates(png_bytes):
     return results
 
 
-def _best_guess(candidates):
-    """Majority-vote a final guess, biased toward the expected captcha length."""
-    if not candidates:
+def _best_guess(candidates, length=_CAPTCHA_LEN):
+    """Majority-vote the reads that have the captcha's length; None if no
+    read has it (a guess of the wrong length can never be right)."""
+    same = [c for c in candidates if len(c) == length]
+    if not same:
         return None
-    # Prefer 6-char reads (the real length), then nearby lengths.
-    for length in (_CAPTCHA_LEN, _CAPTCHA_LEN - 1, _CAPTCHA_LEN + 1, 4):
-        same = [c for c in candidates if len(c) == length]
-        if same:
-            return collections.Counter(same).most_common(1)[0][0]
-    return collections.Counter(candidates).most_common(1)[0][0]
+    return collections.Counter(same).most_common(1)[0][0]
 
 
 def _captcha_png_bytes(img):
@@ -463,6 +716,50 @@ def _refresh_captcha(scope, page):
             pass
 
 
+def _expected_length(field):
+    """Characters the captcha box takes: its maxlength, or 6."""
+    try:
+        maxlen = int(field.get_attribute("maxlength") or 0)
+    except Exception:
+        maxlen = 0
+    return maxlen if 4 <= maxlen <= 8 else _CAPTCHA_LEN
+
+
+# --------------------------------------------------------------------------- #
+# Saving captchas for measuring and training (SCRAPER_SAVE_CAPTCHAS=true)
+# --------------------------------------------------------------------------- #
+_LAST_ATTEMPT = None  # (png bytes, guess) of the last captcha typed in
+
+
+def _remember_attempt(png, guess):
+    global _LAST_ATTEMPT
+    _LAST_ATTEMPT = (png, guess)
+
+
+def record_captcha_result(accepted):
+    """Save the last captcha image with our guess and whether the portal
+    accepted it, when SCRAPER_SAVE_CAPTCHAS is on. Accepted guesses are
+    labelled; rejected ones get label null for labelling by hand. Uses the
+    captcha_dataset/ format of label_captchas.py and train_captcha_model.py.
+    """
+    global _LAST_ATTEMPT
+    attempt, _LAST_ATTEMPT = _LAST_ATTEMPT, None
+    if attempt is None or not SAVE_CAPTCHAS:
+        return
+    png, guess = attempt
+    try:
+        os.makedirs(CAPTCHA_DATASET_DIR, exist_ok=True)
+        name = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        with open(os.path.join(CAPTCHA_DATASET_DIR, name + ".png"), "wb") as f:
+            f.write(png)
+        meta = {"filename": name + ".png", "guess": guess, "correct": bool(accepted),
+                "label": guess if accepted else None}
+        with open(os.path.join(CAPTCHA_DATASET_DIR, name + ".json"), "w") as f:
+            json.dump(meta, f)
+    except Exception:
+        pass
+
+
 def _fill_captcha_once(page, logger, attempt):
     """OCR the current captcha and type it in (without submitting).
 
@@ -489,18 +786,15 @@ def _fill_captcha_once(page, logger, attempt):
         logger(f"   attempt {attempt}: could not read captcha image bytes.")
         return "retry", None
 
-    guess = _read_captcha(png)
-    if not guess:
-        logger(f"   attempt {attempt}: OCR unreadable — refreshing captcha...")
+    length = _expected_length(field)
+    guess = _read_captcha(png, length)
+    if not guess or len(guess) != length:
+        # A guess of the wrong length can never be right, so don't spend a
+        # submit on it: load a new image instead.
+        logger(f"   attempt {attempt}: could not read {length} characters, "
+               "refreshing the captcha...")
         _refresh_captcha(scope, page)
         return "retry", None
-
-    try:
-        maxlen = int(field.get_attribute("maxlength") or 0)
-    except Exception:
-        maxlen = 0
-    if maxlen > 0:
-        guess = guess[:maxlen]
 
     if not _fill_captcha(field, guess, logger):
         logger(f"   attempt {attempt}: typed '{guess}' but the box stayed EMPTY "
@@ -508,6 +802,15 @@ def _fill_captcha_once(page, logger, attempt):
         _refresh_captcha(scope, page)
         return "retry", None
 
+    typed = (field.input_value() or "").strip()
+    if typed.lower() != guess.lower():
+        # The box cut the text short or kept old text; never submit that.
+        logger(f"   attempt {attempt}: the box holds '{typed}' instead of '{guess}', "
+               "refreshing the captcha...")
+        _refresh_captcha(scope, page)
+        return "retry", None
+
+    _remember_attempt(png, guess)
     logger(f"   attempt {attempt}: entered '{guess}' ✓")
     submit = _scope_vis(scope, SEL_CAPTCHA_SUBMIT) or _scope_vis(page, SEL_CAPTCHA_SUBMIT)
     return "filled", submit
@@ -565,8 +868,10 @@ def solve_captcha(page, logger, max_attempts=10, stop_check=None):
         page.wait_for_timeout(800)
 
         if (stop_check and stop_check()) or cleared():
+            record_captcha_result(True)
             logger(f" CAPTCHA solved on attempt {attempt}.")
             return True
+        record_captcha_result(False)
         logger(f"   attempt {attempt}: incorrect — getting a new CAPTCHA and retrying.")
         scope = _captcha_scope(page)
         if scope is not None and not _new_captcha(scope, page, old_src, logger):
