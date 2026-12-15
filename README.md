@@ -45,6 +45,20 @@ Tenders often pack their price bid (BOQ) as a `.rar` inside the document bundle.
 | `requirements.txt` | Python packages |
 | `.env.example` | Template for your local `.env` database settings |
 
+## CAPTCHA solving
+
+The portal's CAPTCHA is always 6 letters and digits, case-sensitive. The
+solver reads it with ddddocr, keeps only letters and digits, and always picks
+the most likely 6-character reading, so it never types a 5-character guess.
+Case is taken from the model where it reads upper case, otherwise from each
+letter's shape (height, descender, top stroke). If a reading of the right
+length still can't be made, it loads a new CAPTCHA instead of submitting.
+
+To measure how often it is right on the real portal, set
+`SCRAPER_SAVE_CAPTCHAS=true` in `.env`. Every CAPTCHA answered is then saved
+in `captcha_dataset/` with the guess and whether the portal accepted it
+(`correct`). Wrong ones have `label: null`, ready to be labelled for training.
+
 ## Categories and smart search
 
 After every scan (and when you press **Categorize & index now** on the Insights & AI page) the app:

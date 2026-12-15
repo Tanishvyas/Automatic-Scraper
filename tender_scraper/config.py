@@ -30,6 +30,11 @@ HEADLESS = os.getenv("SCRAPER_HEADLESS", "true").strip().lower() not in ("0", "f
 # ("Maximum limit reached") when pages are opened too quickly.
 TENDER_DELAY = float(os.getenv("SCRAPER_TENDER_DELAY", "4"))
 
+# Save every CAPTCHA the scraper answers (image, guess, accepted or not) into
+# captcha_dataset/ so solve rates can be measured and a model trained later.
+SAVE_CAPTCHAS = os.getenv("SCRAPER_SAVE_CAPTCHAS", "false").strip().lower() in ("1", "true", "yes", "on")
+CAPTCHA_DATASET_DIR = os.path.abspath(os.getenv("SCRAPER_CAPTCHA_DIR", "captcha_dataset"))
+
 # Folder where every tender's PDFs/zip live (the "hard drive" location).
 DOWNLOAD_DIR = os.path.abspath("tender_downloads")
 
