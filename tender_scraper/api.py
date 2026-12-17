@@ -6,6 +6,7 @@ code know nothing about the web layer. The built frontend is served from
 ``tender_scraper/web/`` at ``/``.
 """
 
+import contextlib
 import datetime as _dt
 import decimal
 import math
@@ -48,8 +49,17 @@ SOURCE_LABELS = {"llm": "AI model", "similar": "Similar tenders", "rules": "Keyw
 # Columns never sent to the browser (large or internal).
 HIDDEN_COLUMNS = {"embedding", "embedding_model"}
 
-app = FastAPI(title="Tender Scraper", docs_url="/api/docs", openapi_url="/api/openapi.json")
 _startup = {"auto_removed": 0, "done": False}
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    run_startup_tasks()
+    yield
+
+
+app = FastAPI(title="Tender Scraper", docs_url="/api/docs", openapi_url="/api/openapi.json",
+              lifespan=_lifespan)
 
 
 # --------------------------------------------------------------------------- #
@@ -70,11 +80,6 @@ def run_startup_tasks():
         _startup["auto_removed"] = cleanup_expired_tenders()
     except Exception:
         _startup["auto_removed"] = 0
-
-
-@app.on_event("startup")
-def _on_startup():
-    run_startup_tasks()
 
 
 def _jsonable(value):

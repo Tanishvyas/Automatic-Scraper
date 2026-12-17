@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+venv
+**/__pycache__
+frontend/node_modules
+tender_downloads
+captcha_dataset
+scan_settings.json
+*.pth
+*.onnx
+*.onnx.data

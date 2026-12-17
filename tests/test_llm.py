@@ -33,6 +33,9 @@ def clean_env(monkeypatch):
                 "GEMINI_MODEL", "GROQ_MODEL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(llm.os.path, "isdir", lambda p: False)
+    # Provider choice is about keys and order, so act as if every SDK is
+    # installed. The request tests below skip when their SDK is missing.
+    monkeypatch.setattr(llm, "_installed", lambda provider: True)
 
 
 def test_provider_order(clean_env, monkeypatch):

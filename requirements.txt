@@ -1,40 +1,41 @@
+# Exact versions, tested together on Python 3.12 (the Docker image) (CI runs the tests on every
+# push). To upgrade: change a version here, run `pytest`, then commit.
+# Development tools (pytest) are in requirements-dev.txt.
+
 # Web dashboard (FastAPI backend; the React frontend is prebuilt in tender_scraper/web)
-fastapi
-uvicorn[standard]
-pandas
-numpy
+fastapi==0.168.2
+uvicorn[standard]==0.58.0
+pandas==3.1.2
+numpy==2.5.5
 
 # PostgreSQL database
-psycopg2-binary
-SQLAlchemy
+psycopg2-binary==2.9.13
+SQLAlchemy==2.1.10
 
-# Browser automation
-playwright
+# Browser automation (after installing, run: playwright install chromium)
+playwright==1.66.0
 
 # Image processing and CAPTCHA recognition
-Pillow
-pytesseract
-ddddocr
+Pillow==13.0.0
+pytesseract==0.3.13
+ddddocr==1.6.1
 
 # Excel file preview
-xlrd
-openpyxl
+xlrd==2.0.2
+openpyxl==3.1.5
 
 # Loads database settings from a local .env file
-python-dotenv
+python-dotenv==1.2.4
 
 # AI categories and document facts (set GEMINI_API_KEY and/or GROQ_API_KEY)
-google-genai
-groq
-pydantic
+google-genai==3.11.1
+groq==1.7.0
+pydantic==2.14.4
 # Optional: Claude as another provider
-anthropic>=2.20
+anthropic==2.22.0
 
 # Reads text from tender PDFs for document facts
-pypdf
+pypdf==7.4.1
 
 # Smart search: local title embeddings (downloads a ~130 MB model on first use)
-sentence-transformers
-
-# Tests
-pytest
+sentence-transformers==6.3.0
