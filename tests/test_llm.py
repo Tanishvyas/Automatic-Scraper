@@ -28,11 +28,12 @@ ANSWER = {"items": [{"name": "road", "months": 6}]}
 
 @pytest.fixture()
 def clean_env(monkeypatch):
-    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GROQ_API_KEY", "AI_PROVIDER_API_KEY",
-                "AI_PROVIDER_AUTH_TOKEN", "AI_PROVIDER_PROFILE", "LLM_PROVIDERS", "TENDER_AI_DISABLE_LLM",
+    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GROQ_API_KEY", "LLM_PROVIDERS", "TENDER_AI_DISABLE_LLM",
                 "GEMINI_MODEL", "GROQ_MODEL"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(llm.os.path, "isdir", lambda p: False)
+    # Provider choice is about keys and order, so act as if every SDK is
+    # installed. The request tests below skip when their SDK is missing.
+    monkeypatch.setattr(llm, "_installed", lambda provider: True)
 
 
 def test_provider_order(clean_env, monkeypatch):

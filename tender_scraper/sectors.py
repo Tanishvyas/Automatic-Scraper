@@ -1,7 +1,7 @@
 """Sector taxonomy and the three ways a tender gets its sector.
 
 1. ``llm_sectors``: an AI model (Gemini or Groq) reads a batch of titles and picks one sector each.
-   Used when an AIProvider credential is configured.
+   Used when any provider has a key in .env (see llm.py).
 2. ``similar_sector``: free and local. Copies the sector that the AI model gave the
    most similar already-labelled tenders (by title embedding).
 3. ``rule_sector``: free and local keyword rules, the last fallback.
