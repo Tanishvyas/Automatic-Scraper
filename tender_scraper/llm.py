@@ -6,7 +6,6 @@ provider has a key in .env, trying the next one if a call fails:
 
 - Gemini: GEMINI_API_KEY (or GOOGLE_API_KEY), model GEMINI_MODEL
 - Groq:   GROQ_API_KEY, model GROQ_MODEL
-- AI: AI_PROVIDER_API_KEY or `provider login`, model TENDER_LLM_MODEL
 
 LLM_PROVIDERS (e.g. "gemini,groq") sets the order and which ones to use.
 Without it, document facts try Gemini first (long documents fit its large
@@ -19,13 +18,12 @@ import os
 DEFAULT_MODELS = {
     "gemini": "gemini-3.8-flash",
     "groq": "openai/gpt-oss-120b",
-    "ai": "ai-opus-5-5",
 }
-MODEL_ENV = {"gemini": "GEMINI_MODEL", "groq": "GROQ_MODEL", "ai": "TENDER_LLM_MODEL"}
+MODEL_ENV = {"gemini": "GEMINI_MODEL", "groq": "GROQ_MODEL"}
 # Default order per task when LLM_PROVIDERS is not set.
 TASK_ORDER = {
-    "facts": ("gemini", "groq", "ai"),
-    "sectors": ("groq", "gemini", "ai"),
+    "facts": ("gemini", "groq"),
+    "sectors": ("groq", "gemini"),
 }
 # Groq's free tier allows few tokens per minute, so send it less document text.
 MAX_INPUT_CHARS = {"groq": int(os.getenv("GROQ_MAX_CHARS", "24000"))}
@@ -36,15 +34,11 @@ def _has_key(provider):
         return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
     if provider == "groq":
         return bool(os.getenv("GROQ_API_KEY"))
-    if provider == "ai":
-        return bool(os.getenv("AI_PROVIDER_API_KEY") or os.getenv("AI_PROVIDER_AUTH_TOKEN")
-                    or os.getenv("AI_PROVIDER_PROFILE")
-                    or os.path.isdir(os.path.expanduser("~/.config/ai_provider")))
     return False
 
 
 def _installed(provider):
-    module = {"gemini": "google.genai", "groq": "groq", "ai": "ai_provider"}[provider]
+    module = {"gemini": "google.genai", "groq": "groq"}[provider]
     try:
         __import__(module)
         return True
@@ -68,7 +62,7 @@ def available(task="sectors"):
 
 def describe(task="sectors"):
     """Short label for the dashboard, e.g. 'Gemini, then Groq'."""
-    names = {"gemini": "Gemini", "groq": "Groq", "ai": "AI"}
+    names = {"gemini": "Gemini", "groq": "Groq"}
     found = [names[p] for p in providers(task)]
     return ", then ".join(found)
 
@@ -137,28 +131,7 @@ def _ask_groq(system, prompt, schema_model, max_tokens):
     return schema_model.model_validate(json.loads(response.choices[0].message.content or "{}")), model
 
 
-def _ask_ai(system, prompt, schema_model, max_tokens):
-    import ai_provider
-
-    model = model_for("ai")
-    extra = {}
-    if "small" not in model:
-        # Retry on another model if this one declines; a smaller model has no server-side fallback.
-        extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
-    response = ai_provider.AIProvider().beta.messages.parse(
-        model=model,
-        max_tokens=max_tokens,
-        system=system,
-        messages=[{"role": "user", "content": prompt}],
-        output_format=schema_model,
-        **extra,
-    )
-    if response.stop_reason == "refusal" or response.parsed_output is None:
-        raise RuntimeError(f"AI did not answer (stop reason: {response.stop_reason}).")
-    return response.parsed_output, getattr(response, "model", model)
-
-
-_ASK = {"gemini": _ask_gemini, "groq": _ask_groq, "ai": _ask_ai}
+_ASK = {"gemini": _ask_gemini, "groq": _ask_groq}
 
 
 def structured(system, prompt, schema_model, task="sectors", max_tokens=8000, fit=None):

@@ -1,0 +1,5 @@
+[
+  {"query": "solar street lights", "relevant": ["REPLACE_WITH_TENDER_ID", "ANOTHER_TENDER_ID"]},
+  {"query": "road repair", "relevant": ["REPLACE_WITH_TENDER_ID"]},
+  {"query": "laptops and desktops", "relevant": ["REPLACE_WITH_TENDER_ID"]}
+]

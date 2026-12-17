@@ -10,7 +10,7 @@ import socketserver
 
 import pandas as pd
 
-from .config import DOWNLOAD_DIR, FILE_SERVER_HOST, FILE_SERVER_PORT
+from .config import DOWNLOAD_DIR, FILE_SERVER_BIND, FILE_SERVER_HOST, FILE_SERVER_PORT
 from .once import run_once
 
 # --------------------------------------------------------------------------- #
@@ -240,7 +240,7 @@ def start_file_server():
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     handler = functools.partial(_QuietHandler, directory=DOWNLOAD_DIR)
     try:
-        httpd = _ThreadingServer((FILE_SERVER_HOST, FILE_SERVER_PORT), handler)
+        httpd = _ThreadingServer((FILE_SERVER_BIND, FILE_SERVER_PORT), handler)
     except OSError:
         # Port already in use (e.g. a previous run) — links still work.
         return None

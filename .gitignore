@@ -31,3 +31,10 @@ __MACOSX/
 .idea/
 .vscode/
 .streamlit/secrets.toml
+
+# Test and coverage output
+.pytest_cache/
+.coverage
+coverage.xml
+test-results.xml
+htmlcov/

@@ -1,6 +1,19 @@
 # Automatic Scraper: Tender Scraping and Document Management
 
+[![CI](https://github.com/Tanishvyas/automatic-scraper/actions/workflows/ci.yml/badge.svg)](https://github.com/Tanishvyas/automatic-scraper/actions/workflows/ci.yml)
+
 A Python app that collects tender listings from a procurement portal with Playwright, stores metadata in PostgreSQL, downloads and verifies the tender documents into `tender_downloads/`, and shows everything in a web dashboard (FastAPI backend, React frontend).
+
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [Requirements](docs/requirements.md) | Problem, users, functional and non-functional requirements, use cases, traceability |
+| [Architecture](docs/architecture.md) | Layers, modules, design patterns, data model, sequence and deployment diagrams |
+| [Decisions](docs/adr/) | Why the main design choices were made (Architecture Decision Records) |
+| [Testing and evaluation](docs/testing.md) | Test strategy, CI, manual checks, how CAPTCHA and search accuracy are measured |
+| [Contributing](CONTRIBUTING.md) | Branches, pull requests, definition of done |
+| [Changelog](CHANGELOG.md) | What changed in each release |
 
 ## Setup
 
@@ -13,7 +26,16 @@ cp .env.example .env             # then put your PostgreSQL settings in .env
 python app.py                    # opens http://localhost:8000
 ```
 
-PostgreSQL must be running and the database named in `.env` must exist. The app creates its tables on start. `pytesseract` also needs the Tesseract program installed on your system.
+Or run everything, PostgreSQL included, with Docker:
+
+```bash
+cp .env.example .env             # optional: add GEMINI_API_KEY / GROQ_API_KEY
+docker compose up --build        # then open http://localhost:8000
+```
+
+Downloads, settings and the database stay in Docker volumes between runs. In Docker the scraper's browser is always hidden, so you cannot type a CAPTCHA by hand there.
+
+Without Docker, PostgreSQL must be running and the database named in `.env` must exist. The app creates its tables on start. `pytesseract` also needs the Tesseract program installed on your system.
 
 Tenders often pack their price bid (BOQ) as a `.rar` inside the document bundle. The scraper unpacks every `.rar`, `.7z` and nested `.zip` into a folder of the same name next to it (`PriceBid.rar` becomes `PriceBid/`), and clicking the archive in the document listing opens that folder. On macOS the built-in `bsdtar` handles most RAR files. For the older "solid" RAR 4 kind it cannot read, install unar: `brew install unar`.
 
@@ -41,8 +63,14 @@ Tenders often pack their price bid (BOQ) as a `.rar` inside the document bundle.
 | `tender_scraper/facts.py` | Key facts (eligibility, turnover, experience, completion) read from tender PDFs by AI |
 | `tender_scraper/llm.py` | Sends structured requests to Gemini or Groq, whichever has a key |
 | `tender_scraper/alerts.py` | Saved searches, new-match tracking and email alerts |
-| `tests/` | Unit tests (`pytest`) |
-| `requirements.txt` | Python packages |
+| `tender_scraper/evaluation.py` | Accuracy measures for the CAPTCHA solver and search |
+| `scripts/` | `evaluate_captcha.py`, `label_captchas.py`, `evaluate_search.py` (see docs/testing.md) |
+| `tests/` | Automated tests (`pytest`) |
+| `docs/` | Requirements, architecture, decisions, testing |
+| `requirements.txt` | Python packages, exact versions |
+| `requirements-dev.txt` | Adds pytest and coverage for development |
+| `Dockerfile`, `docker-compose.yml` | Container image and the full stack with PostgreSQL |
+| `.github/workflows/ci.yml` | Tests, frontend build and Docker build on every push and pull request |
 | `.env.example` | Template for your local `.env` database settings |
 
 ## CAPTCHA solving
@@ -65,7 +93,7 @@ After every scan (and when you press **Categorize & index now** on the Insights 
 
 1. Saves EMD as a number and the published and closing dates as real dates, so the dashboard can filter by EMD band and closing window.
 2. Indexes each title with a small local model (`BAAI/bge-small-en-v1.5`, downloaded once, about 130 MB) so **Smart search** finds tenders by meaning. A search for "solar street lights" also finds "supply of LED luminaires with PV panels". Exact words and tender IDs still rank first.
-3. Gives each tender a sector, such as Civil Works & Construction or IT, Software & Telecom. With `GEMINI_API_KEY` or `GROQ_API_KEY` in `.env`, an AI model picks the sector (Groq first, then Gemini; AI also works with `AI_PROVIDER_API_KEY`). Without a key, the app copies the sector of the most similar tenders the AI already labelled, or falls back to keyword rules. Edit `SECTOR_KEYWORDS` in `tender_scraper/sectors.py` to change the sector list.
+3. Gives each tender a sector, such as Civil Works & Construction or IT, Software & Telecom. With `GEMINI_API_KEY` or `GROQ_API_KEY` in `.env`, an AI model picks the sector (Groq first, then Gemini). Without a key, the app copies the sector of the most similar tenders the AI already labelled, or falls back to keyword rules. Edit `SECTOR_KEYWORDS` in `tender_scraper/sectors.py` to change the sector list.
 
 The AI model is only called for tenders that have no sector yet, so each tender is sent once. **Re-check local categories with AI** redoes the ones that were labelled locally.
 
@@ -79,7 +107,15 @@ Gemini reads documents first because long documents fit its context; Groq's free
 
 Set up a search and filters, then press **Save this search**. Tenders found later that match it are listed under **Saved searches** at the top of the dashboard after every scan. Add an email address and the SMTP settings in `.env` (see `.env.example`) to get the new matches by email as well.
 
-Run the tests with `pytest`.
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest                                   # database tests skip
+createdb tenders_test && TEST_DB_NAME=tenders_test pytest   # everything
+```
+
+The same suite runs on GitHub for every push and pull request. Details are in [docs/testing.md](docs/testing.md).
 
 Run the app from the repository folder so `tender_downloads/` and `.env` are found there.
 

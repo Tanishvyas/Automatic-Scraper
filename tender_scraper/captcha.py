@@ -740,7 +740,8 @@ def record_captcha_result(accepted):
     """Save the last captcha image with our guess and whether the portal
     accepted it, when SCRAPER_SAVE_CAPTCHAS is on. Accepted guesses are
     labelled; rejected ones get label null for labelling by hand. Uses the
-    captcha_dataset/ format of label_captchas.py and train_captcha_model.py.
+    captcha_dataset/ format that scripts/label_captchas.py and
+    scripts/evaluate_captcha.py read.
     """
     global _LAST_ATTEMPT
     attempt, _LAST_ATTEMPT = _LAST_ATTEMPT, None

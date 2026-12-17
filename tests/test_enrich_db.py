@@ -86,7 +86,7 @@ def test_ai_labels_then_similar_tenders_reuse_them(db, monkeypatch):
     enrich.refresh_embeddings()
     assert enrich.refresh_sectors(use_llm=True)["llm"] == 2
 
-    # AI now fails: the new tender copies the sector of its similar,
+    # The AI now fails: the new tender copies the sector of its similar,
     # AI-labelled neighbours instead of using keyword rules.
     def broken(rows):
         raise RuntimeError("no credit")

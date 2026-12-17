@@ -36,12 +36,14 @@ SAVE_CAPTCHAS = os.getenv("SCRAPER_SAVE_CAPTCHAS", "false").strip().lower() in (
 CAPTCHA_DATASET_DIR = os.path.abspath(os.getenv("SCRAPER_CAPTCHA_DIR", "captcha_dataset"))
 
 # Folder where every tender's PDFs/zip live (the "hard drive" location).
-DOWNLOAD_DIR = os.path.abspath("tender_downloads")
+DOWNLOAD_DIR = os.path.abspath(os.getenv("DOWNLOAD_DIR", "tender_downloads"))
 
 # Tiny background HTTP server that serves DOWNLOAD_DIR so stored links are
-# clickable straight from the browser.
-FILE_SERVER_HOST = "localhost"
-FILE_SERVER_PORT = 8503
+# clickable straight from the browser. FILE_SERVER_HOST is the name the links
+# use; FILE_SERVER_BIND is the address it listens on (0.0.0.0 in Docker).
+FILE_SERVER_HOST = os.getenv("FILE_SERVER_HOST", "localhost")
+FILE_SERVER_PORT = int(os.getenv("FILE_SERVER_PORT", "8503"))
+FILE_SERVER_BIND = os.getenv("FILE_SERVER_BIND", FILE_SERVER_HOST)
 
 # Point pytesseract at the tesseract binary (brew install on macOS).
 _tess = shutil.which("tesseract") or "/opt/homebrew/bin/tesseract"
